@@ -8,7 +8,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import streamlit as st
-
+from modules.temporal_analysis import analyze_temporal_events
 from modules.pose_estimation import PoseEstimator
 from modules.video_processing import (
     VideoAnalysis,

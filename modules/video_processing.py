@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import BinaryIO, Callable, Iterator
 import math
+from modules.temporal_analysis import analyze_temporal_events
 
 import cv2
 import numpy as np
@@ -189,6 +190,182 @@ def _prepare_rgb(frame_bgr: np.ndarray) -> np.ndarray:
 
     return cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
 
+# modules/video_processing.py
+# Add this function after _prepare_rgb().
+
+def calculate_respiratory_roi_motion(
+    previous_rgb: np.ndarray | None,
+    current_rgb: np.ndarray,
+    previous_roi_gray: np.ndarray | None,
+    observation,
+) -> dict:
+    """Calculate research-only MediaPipe torso ROI motion."""
+    unavailable = {
+        "respiratory_motion_valid": False,
+        "respiratory_motion_proxy": np.nan,
+        "respiratory_motion_status": "unavailable",
+        "respiratory_roi_gray": None,
+    }
+
+    if previous_rgb is None:
+        unavailable["respiratory_motion_status"] = (
+            "no_previous_frame"
+        )
+        return unavailable
+
+    if (
+        current_rgb is None
+        or current_rgb.ndim != 3
+        or current_rgb.shape[2] != 3
+        or current_rgb.size == 0
+    ):
+        unavailable["respiratory_motion_status"] = (
+            "invalid_current_frame"
+        )
+        return unavailable
+
+    if observation.people_detected != 1:
+        unavailable["respiratory_motion_status"] = (
+            "person_detection_unavailable"
+        )
+        return unavailable
+
+    landmarks = {
+        point.index: point
+        for point in observation.landmarks
+    }
+
+    required = (11, 12, 23, 24)
+
+    if not all(
+        index in landmarks and usable(landmarks[index])
+        for index in required
+    ):
+        unavailable["respiratory_motion_status"] = (
+            "required_torso_landmarks_unusable"
+        )
+        return unavailable
+
+    height, width = current_rgb.shape[:2]
+
+    points = {
+        index: np.array(
+            [
+                landmarks[index].x * width,
+                landmarks[index].y * height,
+            ],
+            dtype=np.float32,
+        )
+        for index in required
+    }
+
+    shoulder_center = (
+        points[11] + points[12]
+    ) / 2.0
+
+    hip_center = (
+        points[23] + points[24]
+    ) / 2.0
+
+    torso_length = float(
+        np.linalg.norm(hip_center - shoulder_center)
+    )
+
+    if not np.isfinite(torso_length) or torso_length <= 2.0:
+        unavailable["respiratory_motion_status"] = (
+            "invalid_torso_geometry"
+        )
+        return unavailable
+
+    center = (
+        shoulder_center * 0.40
+        + hip_center * 0.60
+    )
+
+    roi_width = max(8, int(torso_length * 0.90))
+    roi_height = max(8, int(torso_length * 0.70))
+
+    x0 = max(0, int(center[0] - roi_width / 2))
+    y0 = max(0, int(center[1] - roi_height / 2))
+    x1 = min(width, int(center[0] + roi_width / 2))
+    y1 = min(height, int(center[1] + roi_height / 2))
+
+    if x1 <= x0 or y1 <= y0:
+        unavailable["respiratory_motion_status"] = (
+            "roi_outside_frame"
+        )
+        return unavailable
+
+    try:
+        roi = current_rgb[y0:y1, x0:x1]
+
+        if roi.size == 0:
+            unavailable["respiratory_motion_status"] = (
+                "empty_roi"
+            )
+            return unavailable
+
+        current_gray = cv2.cvtColor(
+            np.ascontiguousarray(roi),
+            cv2.COLOR_RGB2GRAY,
+        )
+
+        current_gray = cv2.resize(
+            current_gray,
+            (
+                cfg.TEMPORAL_ROI_SIZE,
+                cfg.TEMPORAL_ROI_SIZE,
+            ),
+            interpolation=cv2.INTER_AREA,
+        )
+    except cv2.error:
+        unavailable["respiratory_motion_status"] = (
+            "roi_preprocessing_failed"
+        )
+        return unavailable
+
+    if (
+        previous_roi_gray is None
+        or previous_roi_gray.shape != current_gray.shape
+    ):
+        return {
+            "respiratory_motion_valid": False,
+            "respiratory_motion_proxy": np.nan,
+            "respiratory_motion_status": "no_previous_roi",
+            "respiratory_roi_gray": current_gray,
+        }
+
+    previous_float = previous_roi_gray.astype(np.float32)
+    current_float = current_gray.astype(np.float32)
+
+    if not (
+        np.isfinite(previous_float).all()
+        and np.isfinite(current_float).all()
+    ):
+        unavailable["respiratory_motion_status"] = (
+            "nonfinite_roi"
+        )
+        return unavailable
+
+    proxy = float(
+        np.mean(
+            np.abs(current_float - previous_float)
+        ) / 255.0
+    )
+
+    if not np.isfinite(proxy):
+        unavailable["respiratory_motion_status"] = (
+            "nonfinite_motion_proxy"
+        )
+        return unavailable
+
+    return {
+        "respiratory_motion_valid": True,
+        "respiratory_motion_proxy": proxy,
+        "respiratory_motion_status": "valid",
+        "respiratory_roi_gray": current_gray,
+    }
+
 
 def analyze_video(
     path: Path,
@@ -246,6 +423,8 @@ def analyze_video(
         previous_rgb: np.ndarray | None = None
         previous_row: dict | None = None
         previous_display: RepresentativeFrame | None = None
+
+        previous_respiratory_roi_gray = None
 
         first_timestamp: float | None = None
         previous_decoded_timestamp: float | None = None
@@ -353,6 +532,19 @@ def analyze_video(
 
             processed = preprocess_image(rgb, enhance_contrast)
             observation = estimator.detect(processed)
+
+            respiratory_motion = calculate_respiratory_roi_motion(
+                previous_rgb=previous_rgb,
+                current_rgb=rgb,
+                previous_roi_gray=previous_respiratory_roi_gray,
+                observation=observation,
+            )
+
+            current_respiratory_roi_gray = respiratory_motion.pop(
+             "respiratory_roi_gray",
+            None,
+            )
+
             posture = estimate_posture(
                 observation, rgb.shape, overhead_lying_confirmed
             )
@@ -393,6 +585,7 @@ def analyze_video(
                 ),
                 **posture.features,
                 **motion,
+                **respiratory_motion,
             }
 
             changed = posture_transition(previous_row, row)
@@ -445,8 +638,10 @@ def analyze_video(
                 high_highlighted = False
 
             previous_rgb = rgb
+            previous_respiratory_roi_gray = current_respiratory_roi_gray
             previous_row = row
             previous_display = display
+
 
             interval = 1.0 / analysis_fps
             next_sample_time = first_timestamp + (
@@ -483,6 +678,21 @@ def analyze_video(
         representatives = [selected[index] for index in sorted(selected)]
 
         results, motion_summary = finalize_temporal_results(pd.DataFrame(rows))
+
+        temporal_analysis = analyze_temporal_events(
+            results,
+            posture_window_seconds=cfg.TEMPORAL_POSTURE_WINDOW_SECONDS,
+            posture_min_transitions=cfg.TEMPORAL_POSTURE_MIN_TRANSITIONS,
+            respiratory_min_duration_seconds=(
+                cfg.TEMPORAL_RESPIRATORY_MIN_DURATION_SECONDS
+            ),
+            respiratory_low_motion_factor=(
+                cfg.TEMPORAL_RESPIRATORY_LOW_MOTION_FACTOR
+            ),
+        )
+
+        motion_summary["temporal_analysis"] = temporal_analysis
+
         span = float(
             results["timestamp_seconds"].iloc[-1]
             - results["timestamp_seconds"].iloc[0]
