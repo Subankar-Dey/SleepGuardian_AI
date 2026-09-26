@@ -1,728 +1,713 @@
-"""Bounded RGB video analysis with pose, movement and posture transitions."""
+from __future__ import annotations
 
-from collections import deque
-from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from typing import BinaryIO, Callable, Iterator
-import math
-from modules.temporal_analysis import analyze_temporal_events
+from tempfile import NamedTemporaryFile
 
 import cv2
 import numpy as np
 import pandas as pd
 
-from modules.motion import (
-    calculate_flow,
-    finalize_temporal_results,
-    posture_transition,
+from modules.pose_estimation import PoseEstimator
+from modules.preprocessing import preprocess_pose_image
+from modules.trained_posture import (
+    PosturePrediction,
+    TrainedPostureModel,
 )
-from modules.pose_estimation import PoseEstimator, usable
-from modules.posture import estimate_posture
-from modules.preprocessing import preprocess_image
 from modules.visualization import draw_skeleton
 from utils import config as cfg
 
 
-ProgressCallback = Callable[[float | None, str], None]
-
-
-class VideoAnalysisError(ValueError):
-    """A video could not be safely decoded or analyzed."""
-
-
-@dataclass(frozen=True)
-class VideoMetadata:
-    source_fps: float | None
-    total_frames: int | None
-    width: int | None
-    height: int | None
-    estimated_duration_seconds: float | None
-
-
 @dataclass
-class RepresentativeFrame:
-    sample_index: int
-    timestamp_seconds: float
+class VideoEvidenceFrame:
+    timestamp: float
     frame_index: int
+    original_rgb: np.ndarray
+    annotated_rgb: np.ndarray
     posture: str
-    image_rgb: np.ndarray
-    selection_reason: str = "overview"
+    confidence: float
+    movement_score: float | None
+    respiratory_motion: float | None
+    skeleton_status: str
 
 
 @dataclass
 class VideoAnalysis:
-    metadata: VideoMetadata
     frame_results: pd.DataFrame
-    representative_frames: list[RepresentativeFrame]
-    decoded_frames: int
-    analyzed_span_seconds: float
-    stop_reason: str
-    warnings: list[str]
-    motion_summary: dict = field(default_factory=dict)
+    posture_periods: pd.DataFrame
+    movement_events: pd.DataFrame
+    respiratory_events: pd.DataFrame
+    score: dict
+    evidence_frames: list[VideoEvidenceFrame]
 
 
-def _positive_number(value: float) -> float | None:
-    value = float(value)
-    return value if math.isfinite(value) and value > 0 else None
+def save_uploaded_video(uploaded_file) -> Path:
+    suffix = Path(uploaded_file.name).suffix or ".mp4"
+
+    temporary = NamedTemporaryFile(
+        suffix=suffix,
+        delete=False,
+    )
+
+    temporary.write(uploaded_file.getbuffer())
+    temporary.close()
+
+    return Path(temporary.name)
 
 
-def _positive_integer(value: float) -> int | None:
-    number = _positive_number(value)
-    return int(number) if number is not None and number >= 1 else None
+def _flow_score(
+    previous_gray: np.ndarray | None,
+    current_gray: np.ndarray,
+) -> float | None:
+    if previous_gray is None:
+        return None
+
+    flow = cv2.calcOpticalFlowFarneback(
+        previous_gray,
+        current_gray,
+        None,
+        0.5,
+        3,
+        15,
+        3,
+        5,
+        1.2,
+        0,
+    )
+
+    magnitude, _ = cv2.cartToPolar(
+        flow[..., 0],
+        flow[..., 1],
+    )
+
+    return float(np.mean(magnitude))
 
 
-def _read_metadata(capture: cv2.VideoCapture) -> VideoMetadata:
-    fps = _positive_number(capture.get(cv2.CAP_PROP_FPS))
-    count = _positive_integer(capture.get(cv2.CAP_PROP_FRAME_COUNT))
-    width = _positive_integer(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
-    height = _positive_integer(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+def _periods(frames: pd.DataFrame) -> pd.DataFrame:
+    columns = [
+        "posture",
+        "start_seconds",
+        "end_seconds",
+        "duration_seconds",
+    ]
 
-    return VideoMetadata(
-        source_fps=fps,
-        total_frames=count,
-        width=width,
-        height=height,
-        estimated_duration_seconds=(
-            count / fps if count is not None and fps is not None else None
+    if frames.empty:
+        return pd.DataFrame(columns=columns)
+
+    periods = []
+    start_index = 0
+    current_posture = frames.iloc[0]["posture"]
+
+    for index in range(1, len(frames)):
+        next_posture = frames.iloc[index]["posture"]
+
+        if next_posture == current_posture:
+            continue
+
+        start = float(
+            frames.iloc[start_index]["timestamp"]
+        )
+        end = float(
+            frames.iloc[index - 1]["timestamp"]
+        )
+
+        periods.append(
+            {
+                "posture": current_posture,
+                "start_seconds": start,
+                "end_seconds": end,
+                "duration_seconds": max(0.0, end - start),
+            }
+        )
+
+        start_index = index
+        current_posture = next_posture
+
+    start = float(
+        frames.iloc[start_index]["timestamp"]
+    )
+    end = float(
+        frames.iloc[-1]["timestamp"]
+    )
+
+    periods.append(
+        {
+            "posture": current_posture,
+            "start_seconds": start,
+            "end_seconds": end,
+            "duration_seconds": max(0.0, end - start),
+        }
+    )
+
+    return pd.DataFrame(periods, columns=columns)
+
+
+def _overlay(
+    image_rgb: np.ndarray,
+    timestamp: float,
+    prediction: PosturePrediction,
+    skeleton_status: str,
+) -> np.ndarray:
+    output = image_rgb.copy()
+
+    lines = [
+        f"Time: {timestamp:.1f} s",
+        f"Posture: {prediction.posture}",
+        f"Confidence: {prediction.confidence * 100:.1f}%",
+        skeleton_status,
+    ]
+
+    y = 28
+
+    for line in lines:
+        cv2.putText(
+            output,
+            line,
+            (12, y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.62,
+            (0, 0, 0),
+            4,
+            cv2.LINE_AA,
+        )
+        cv2.putText(
+            output,
+            line,
+            (12, y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.62,
+            (40, 220, 140),
+            1,
+            cv2.LINE_AA,
+        )
+        y += 25
+
+    return output
+
+
+def _merge_events(
+    rows: list[dict],
+    event_type: str,
+    sample_seconds: float,
+    merge_gap: float,
+) -> pd.DataFrame:
+    columns = [
+        "event_type",
+        "start_timestamp",
+        "end_timestamp",
+        "duration_seconds",
+        "peak_movement_score",
+        "baseline",
+        "reason",
+    ]
+
+    if not rows:
+        return pd.DataFrame(columns=columns)
+
+    rows = sorted(
+        rows,
+        key=lambda row: row["timestamp"],
+    )
+
+    events = []
+    current = None
+
+    for row in rows:
+        timestamp = float(row["timestamp"])
+
+        if current is None:
+            current = {
+                "start_timestamp": timestamp,
+                "end_timestamp": timestamp,
+                "values": [float(row["value"])],
+                "baseline": row["baseline"],
+            }
+            continue
+
+        gap = timestamp - current["end_timestamp"]
+
+        if gap <= merge_gap:
+            current["end_timestamp"] = timestamp
+            current["values"].append(float(row["value"]))
+        else:
+            duration = max(
+                sample_seconds,
+                current["end_timestamp"]
+                - current["start_timestamp"]
+                + sample_seconds,
+            )
+
+            events.append(
+                {
+                    "event_type": event_type,
+                    "start_timestamp": current[
+                        "start_timestamp"
+                    ],
+                    "end_timestamp": current[
+                        "end_timestamp"
+                    ],
+                    "duration_seconds": duration,
+                    "peak_movement_score": (
+                        max(current["values"])
+                        if event_type.startswith("Excessive")
+                        else None
+                    ),
+                    "mean_respiratory_motion": (
+                        float(np.mean(current["values"]))
+                        if event_type.startswith("Respiratory")
+                        else None
+                    ),
+                    "minimum_respiratory_motion": (
+                        min(current["values"])
+                        if event_type.startswith("Respiratory")
+                        else None
+                    ),
+                    "baseline": current["baseline"],
+                    "reason": (
+                        "Consecutive sampled movement values exceeded "
+                        "the observed baseline. This is a research "
+                        "candidate and is not automatically abnormal."
+                        if event_type.startswith("Excessive")
+                        else
+                        "Torso-region motion remained continuously below "
+                        "the observed respiratory-motion baseline. "
+                        "This is a research estimate and does not "
+                        "constitute clinical apnea diagnosis."
+                    ),
+                }
+            )
+
+            current = {
+                "start_timestamp": timestamp,
+                "end_timestamp": timestamp,
+                "values": [float(row["value"])],
+                "baseline": row["baseline"],
+            }
+
+    if current is not None:
+        duration = max(
+            sample_seconds,
+            current["end_timestamp"]
+            - current["start_timestamp"]
+            + sample_seconds,
+        )
+
+        events.append(
+            {
+                "event_type": event_type,
+                "start_timestamp": current[
+                    "start_timestamp"
+                ],
+                "end_timestamp": current[
+                    "end_timestamp"
+                ],
+                "duration_seconds": duration,
+                "peak_movement_score": (
+                    max(current["values"])
+                    if event_type.startswith("Excessive")
+                    else None
+                ),
+                "mean_respiratory_motion": (
+                    float(np.mean(current["values"]))
+                    if event_type.startswith("Respiratory")
+                    else None
+                ),
+                "minimum_respiratory_motion": (
+                    min(current["values"])
+                    if event_type.startswith("Respiratory")
+                    else None
+                ),
+                "baseline": current["baseline"],
+                "reason": (
+                    "Consecutive sampled movement values exceeded "
+                    "the observed baseline. This is a research "
+                    "candidate and is not automatically abnormal."
+                    if event_type.startswith("Excessive")
+                    else
+                    "Torso-region motion remained continuously below "
+                    "the observed respiratory-motion baseline. "
+                    "This is a research estimate and does not "
+                    "constitute clinical apnea diagnosis."
+                ),
+            }
+        )
+
+    return pd.DataFrame(events)
+
+
+def _research_score(
+    frames: pd.DataFrame,
+    movement_events: pd.DataFrame,
+    respiratory_events: pd.DataFrame,
+) -> dict:
+    transitions = int(
+        frames["posture"].ne(
+            frames["posture"].shift()
+        ).sum()
+        - 1
+    )
+
+    transitions = max(0, transitions)
+
+    movement_penalty = min(
+        30,
+        len(movement_events) * 5,
+    )
+
+    posture_penalty = min(
+        25,
+        transitions * 2,
+    )
+
+    respiratory_penalty = min(
+        25,
+        len(respiratory_events) * 8,
+    )
+
+    final_score = max(
+        0,
+        min(
+            100,
+            100
+            - movement_penalty
+            - posture_penalty
+            - respiratory_penalty,
         ),
     )
 
-
-@contextmanager
-def temporary_video(
-    upload: BinaryIO,
-    filename: str,
-) -> Iterator[Path]:
-    suffix = Path(filename).suffix.lower()
-    if suffix not in cfg.VIDEO_EXTENSIONS:
-        raise VideoAnalysisError("Upload an MP4, AVI, or MOV file.")
-
-    limit = int(cfg.MAX_VIDEO_MB * 1024 * 1024)
-
-    with TemporaryDirectory(prefix="sleepguardian_") as directory:
-        path = Path(directory) / f"input{suffix}"
-        written = 0
-
-        upload.seek(0)
-        try:
-            with path.open("wb") as destination:
-                while True:
-                    chunk = upload.read(cfg.VIDEO_COPY_CHUNK_BYTES)
-                    if not chunk:
-                        break
-                    written += len(chunk)
-                    if written > limit:
-                        raise VideoAnalysisError(
-                            f"Video exceeds the {cfg.MAX_VIDEO_MB} MB limit."
-                        )
-                    destination.write(chunk)
-        finally:
-            upload.seek(0)
-
-        if written == 0:
-            raise VideoAnalysisError("The uploaded video is empty.")
-
-        yield path
-
-
-def _timestamp(
-    capture: cv2.VideoCapture,
-    frame_index: int,
-    source_fps: float | None,
-    previous_timestamp: float | None,
-) -> tuple[float, str]:
-    raw_seconds = float(capture.get(cv2.CAP_PROP_POS_MSEC)) / 1000.0
-    epsilon = cfg.VIDEO_TIMESTAMP_EPSILON
-
-    if (
-        math.isfinite(raw_seconds)
-        and raw_seconds >= 0
-        and (
-            previous_timestamp is None
-            or raw_seconds > previous_timestamp + epsilon
-        )
-    ):
-        return raw_seconds, "opencv_pos_msec"
-
-    if source_fps is not None:
-        derived = frame_index / source_fps
-        if (
-            previous_timestamp is None
-            or derived > previous_timestamp + epsilon
-        ):
-            return derived, "frame_index/source_fps"
-
-    raise VideoAnalysisError(
-        "Video timestamps are unavailable or non-increasing, and a valid "
-        "source-FPS fallback is unavailable. Try a supported "
-        "constant-frame-rate export."
-    )
-
-
-def _prepare_rgb(frame_bgr: np.ndarray) -> np.ndarray:
-    if (
-        frame_bgr.ndim != 3
-        or frame_bgr.shape[2] != 3
-        or frame_bgr.size == 0
-    ):
-        raise VideoAnalysisError("The decoder returned an invalid color frame.")
-
-    height, width = frame_bgr.shape[:2]
-
-    if height * width > cfg.VIDEO_MAX_FRAME_PIXELS:
-        raise VideoAnalysisError(
-            "Video frame resolution exceeds the configured safety limit."
-        )
-
-    max_side = cfg.VIDEO_MAX_SIDE
-    if max_side is not None:
-        if max_side <= 0:
-            raise VideoAnalysisError("VIDEO_MAX_SIDE must be positive or None.")
-        if max(height, width) > max_side:
-            factor = max_side / max(height, width)
-            frame_bgr = cv2.resize(
-                frame_bgr,
-                (max(1, round(width * factor)), max(1, round(height * factor))),
-                interpolation=cv2.INTER_AREA,
-            )
-
-    return cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-
-# modules/video_processing.py
-# Add this function after _prepare_rgb().
-
-def calculate_respiratory_roi_motion(
-    previous_rgb: np.ndarray | None,
-    current_rgb: np.ndarray,
-    previous_roi_gray: np.ndarray | None,
-    observation,
-) -> dict:
-    """Calculate research-only MediaPipe torso ROI motion."""
-    unavailable = {
-        "respiratory_motion_valid": False,
-        "respiratory_motion_proxy": np.nan,
-        "respiratory_motion_status": "unavailable",
-        "respiratory_roi_gray": None,
-    }
-
-    if previous_rgb is None:
-        unavailable["respiratory_motion_status"] = (
-            "no_previous_frame"
-        )
-        return unavailable
-
-    if (
-        current_rgb is None
-        or current_rgb.ndim != 3
-        or current_rgb.shape[2] != 3
-        or current_rgb.size == 0
-    ):
-        unavailable["respiratory_motion_status"] = (
-            "invalid_current_frame"
-        )
-        return unavailable
-
-    if observation.people_detected != 1:
-        unavailable["respiratory_motion_status"] = (
-            "person_detection_unavailable"
-        )
-        return unavailable
-
-    landmarks = {
-        point.index: point
-        for point in observation.landmarks
-    }
-
-    required = (11, 12, 23, 24)
-
-    if not all(
-        index in landmarks and usable(landmarks[index])
-        for index in required
-    ):
-        unavailable["respiratory_motion_status"] = (
-            "required_torso_landmarks_unusable"
-        )
-        return unavailable
-
-    height, width = current_rgb.shape[:2]
-
-    points = {
-        index: np.array(
-            [
-                landmarks[index].x * width,
-                landmarks[index].y * height,
-            ],
-            dtype=np.float32,
-        )
-        for index in required
-    }
-
-    shoulder_center = (
-        points[11] + points[12]
-    ) / 2.0
-
-    hip_center = (
-        points[23] + points[24]
-    ) / 2.0
-
-    torso_length = float(
-        np.linalg.norm(hip_center - shoulder_center)
-    )
-
-    if not np.isfinite(torso_length) or torso_length <= 2.0:
-        unavailable["respiratory_motion_status"] = (
-            "invalid_torso_geometry"
-        )
-        return unavailable
-
-    center = (
-        shoulder_center * 0.40
-        + hip_center * 0.60
-    )
-
-    roi_width = max(8, int(torso_length * 0.90))
-    roi_height = max(8, int(torso_length * 0.70))
-
-    x0 = max(0, int(center[0] - roi_width / 2))
-    y0 = max(0, int(center[1] - roi_height / 2))
-    x1 = min(width, int(center[0] + roi_width / 2))
-    y1 = min(height, int(center[1] + roi_height / 2))
-
-    if x1 <= x0 or y1 <= y0:
-        unavailable["respiratory_motion_status"] = (
-            "roi_outside_frame"
-        )
-        return unavailable
-
-    try:
-        roi = current_rgb[y0:y1, x0:x1]
-
-        if roi.size == 0:
-            unavailable["respiratory_motion_status"] = (
-                "empty_roi"
-            )
-            return unavailable
-
-        current_gray = cv2.cvtColor(
-            np.ascontiguousarray(roi),
-            cv2.COLOR_RGB2GRAY,
-        )
-
-        current_gray = cv2.resize(
-            current_gray,
-            (
-                cfg.TEMPORAL_ROI_SIZE,
-                cfg.TEMPORAL_ROI_SIZE,
-            ),
-            interpolation=cv2.INTER_AREA,
-        )
-    except cv2.error:
-        unavailable["respiratory_motion_status"] = (
-            "roi_preprocessing_failed"
-        )
-        return unavailable
-
-    if (
-        previous_roi_gray is None
-        or previous_roi_gray.shape != current_gray.shape
-    ):
-        return {
-            "respiratory_motion_valid": False,
-            "respiratory_motion_proxy": np.nan,
-            "respiratory_motion_status": "no_previous_roi",
-            "respiratory_roi_gray": current_gray,
-        }
-
-    previous_float = previous_roi_gray.astype(np.float32)
-    current_float = current_gray.astype(np.float32)
-
-    if not (
-        np.isfinite(previous_float).all()
-        and np.isfinite(current_float).all()
-    ):
-        unavailable["respiratory_motion_status"] = (
-            "nonfinite_roi"
-        )
-        return unavailable
-
-    proxy = float(
-        np.mean(
-            np.abs(current_float - previous_float)
-        ) / 255.0
-    )
-
-    if not np.isfinite(proxy):
-        unavailable["respiratory_motion_status"] = (
-            "nonfinite_motion_proxy"
-        )
-        return unavailable
-
     return {
-        "respiratory_motion_valid": True,
-        "respiratory_motion_proxy": proxy,
-        "respiratory_motion_status": "valid",
-        "respiratory_roi_gray": current_gray,
+        "base_score": 100,
+        "score": int(final_score),
+        "movement_penalty": int(movement_penalty),
+        "posture_penalty": int(posture_penalty),
+        "respiratory_penalty": int(respiratory_penalty),
+        "reasons": [
+            (
+                f"{len(movement_events)} excessive-movement "
+                "candidate event(s)"
+            ),
+            (
+                f"{transitions} posture transition(s)"
+            ),
+            (
+                f"{len(respiratory_events)} continuous "
+                "respiratory-pause candidate event(s)"
+            ),
+        ],
+        "disclaimer": (
+            "Score calculation is a transparent research heuristic "
+            "and is not a clinical sleep-quality measurement."
+        ),
     }
 
 
 def analyze_video(
-    path: Path,
-    estimator: PoseEstimator,
-    analysis_fps: float,
-    enhance_contrast: bool = False,
-    overhead_lying_confirmed: bool = False,
-    progress: ProgressCallback | None = None,
+    video_path: str | Path,
+    model: TrainedPostureModel,
+    sample_seconds: float = 2.0,
+    pose_estimator: PoseEstimator | None = None,
+    night_pose_enhancement: bool = True,
 ) -> VideoAnalysis:
-    if not math.isfinite(analysis_fps) or not (
-        cfg.VIDEO_MIN_ANALYSIS_FPS
-        <= analysis_fps
-        <= cfg.VIDEO_MAX_ANALYSIS_FPS
-    ):
-        raise VideoAnalysisError("Analysis FPS is outside the configured range.")
-
-    if (
-        cfg.VIDEO_MAX_DURATION_SECONDS <= 0
-        or cfg.VIDEO_MAX_PROCESSED_FRAMES < 1
-        or cfg.VIDEO_MAX_DECODED_FRAMES < 1
-        or cfg.VIDEO_MAX_REPRESENTATIVE_FRAMES < 2
-        or cfg.VIDEO_MAX_HIGHLIGHT_FRAMES < 2
-        or cfg.FLOW_MAX_SIDE < cfg.FLOW_POLY_N
-        or cfg.FLOW_MAX_INTERVAL_SECONDS <= 0
-        or cfg.MOVEMENT_BURST_THRESHOLD <= 0
-        or cfg.MOVEMENT_BURST_MIN_DURATION_SECONDS <= 0
-    ):
-        raise VideoAnalysisError("Invalid video/motion limits in config.")
-
-    capture = cv2.VideoCapture(str(path))
-
-    try:
-        if not capture.isOpened():
-            raise VideoAnalysisError(
-                "OpenCV cannot open this video. It may be corrupt or "
-                "use an unsupported codec."
-            )
-
-        metadata = _read_metadata(capture)
-
-        if (
-            metadata.width is not None
-            and metadata.height is not None
-            and metadata.width * metadata.height > cfg.VIDEO_MAX_FRAME_PIXELS
-        ):
-            raise VideoAnalysisError("Reported video resolution is too large.")
-
-        rows: list[dict] = []
-        representatives: list[RepresentativeFrame] = []
-        highlights: deque[RepresentativeFrame] = deque(
-            maxlen=cfg.VIDEO_MAX_HIGHLIGHT_FRAMES
+    if sample_seconds <= 0:
+        raise ValueError(
+            "sample_seconds must be greater than zero."
         )
 
-        representative_stride = 1
-        previous_rgb: np.ndarray | None = None
-        previous_row: dict | None = None
-        previous_display: RepresentativeFrame | None = None
+    capture = cv2.VideoCapture(str(video_path))
 
-        previous_respiratory_roi_gray = None
+    if not capture.isOpened():
+        raise ValueError(
+            f"Cannot open video: {video_path}"
+        )
 
-        first_timestamp: float | None = None
-        previous_decoded_timestamp: float | None = None
-        next_sample_time: float | None = None
-        decoded = 0
-        fallback_used = False
-        warnings: list[str] = []
-        stop_reason = "Decoder reached end of stream or stopped reading."
+    fps = float(
+        capture.get(cv2.CAP_PROP_FPS)
+    )
 
-        high_duration = 0.0
-        high_before: RepresentativeFrame | None = None
-        high_highlighted = False
+    if not np.isfinite(fps) or fps <= 0:
+        fps = 30.0
 
-        budget = cfg.VIDEO_MAX_DURATION_SECONDS
-        if metadata.estimated_duration_seconds is not None:
-            budget = min(budget, metadata.estimated_duration_seconds)
+    frame_step = max(
+        1,
+        int(round(fps * sample_seconds)),
+    )
 
-        def report(elapsed: float) -> None:
-            if progress is not None:
-                fraction = max(
-                    elapsed / budget,
-                    len(rows) / cfg.VIDEO_MAX_PROCESSED_FRAMES,
-                    decoded / cfg.VIDEO_MAX_DECODED_FRAMES,
-                )
-                progress(
-                    min(max(fraction, 0.0), 0.99),
-                    f"Decoded {decoded:,} frames · "
-                    f"Analyzed {len(rows):,} samples · "
-                    f"Elapsed video time {elapsed:.1f} s",
-                )
+    rows = []
+    evidence_frames = []
+    previous_gray = None
+    previous_torso = None
+    previous_skeleton = None
+    previous_skeleton_time = None
+    frame_index = 0
 
-        def highlight(
-            before: RepresentativeFrame | None,
-            after: RepresentativeFrame,
-            reason: str,
-        ) -> None:
-            if before is not None:
-                highlights.append(
-                    replace(before, selection_reason=f"before {reason}")
-                )
-            highlights.append(
-                replace(after, selection_reason=reason)
-            )
+    reuse_seconds = float(
+        getattr(
+            cfg,
+            "POSE_SKELETON_REUSE_SECONDS",
+            4.0,
+        )
+    )
 
-        while decoded < cfg.VIDEO_MAX_DECODED_FRAMES:
+    try:
+        while True:
             readable, frame_bgr = capture.read()
 
             if not readable or frame_bgr is None:
-                if decoded == 0:
-                    raise VideoAnalysisError(
-                        "The video contains zero readable frames."
-                    )
-                if (
-                    metadata.total_frames is not None
-                    and decoded < metadata.total_frames - 1
-                ):
-                    warnings.append(
-                        "Decoding stopped before the reported frame count. "
-                        "The file may be truncated/corrupt or have inaccurate "
-                        "metadata. Results cover readable frames only."
-                    )
                 break
 
-            frame_index = decoded
-            decoded += 1
-
-            timestamp, timestamp_source = _timestamp(
-                capture,
-                frame_index,
-                metadata.source_fps,
-                previous_decoded_timestamp,
-            )
-            previous_decoded_timestamp = timestamp
-            fallback_used |= timestamp_source == "frame_index/source_fps"
-
-            if first_timestamp is None:
-                first_timestamp = timestamp
-                next_sample_time = timestamp
-
-            elapsed = timestamp - first_timestamp
-
-            if elapsed >= cfg.VIDEO_MAX_DURATION_SECONDS:
-                stop_reason = "Configured video-duration limit reached."
-                break
-
-            if decoded % cfg.VIDEO_PROGRESS_EVERY_DECODED_FRAMES == 0:
-                report(elapsed)
-
-            if timestamp + cfg.VIDEO_TIMESTAMP_EPSILON < next_sample_time:
+            if frame_index % frame_step != 0:
+                frame_index += 1
                 continue
 
-            rgb = _prepare_rgb(frame_bgr)
+            timestamp = frame_index / fps
 
-            # Optical flow uses the original resized RGB, not CLAHE output
-            # or a skeleton image. Missing pose does not imply missing flow.
-            motion = calculate_flow(
-                previous_rgb,
-                rgb,
-                (
-                    previous_row["timestamp_seconds"]
-                    if previous_row is not None else None
-                ),
+            frame_rgb = cv2.cvtColor(
+                frame_bgr,
+                cv2.COLOR_BGR2RGB,
+            )
+
+            gray = cv2.cvtColor(
+                frame_rgb,
+                cv2.COLOR_RGB2GRAY,
+            )
+
+            movement = _flow_score(
+                previous_gray,
+                gray,
+            )
+
+            prediction = model.predict(frame_rgb)
+
+            annotated = frame_rgb.copy()
+            skeleton_status = "Skeleton unavailable"
+
+            if pose_estimator is not None:
+                try:
+                    inference_rgb = preprocess_pose_image(
+                        frame_rgb,
+                        enabled=night_pose_enhancement,
+                    )
+
+                    observation = pose_estimator.detect(
+                        inference_rgb
+                    )
+
+                    if observation.people_detected == 1:
+                        annotated = draw_skeleton(
+                            frame_rgb,
+                            observation,
+                        )
+                        previous_skeleton = annotated.copy()
+                        previous_skeleton_time = timestamp
+                        skeleton_status = "Skeleton detected"
+                    elif (
+                        previous_skeleton is not None
+                        and previous_skeleton_time is not None
+                        and timestamp - previous_skeleton_time
+                        <= reuse_seconds
+                    ):
+                        annotated = previous_skeleton.copy()
+                        skeleton_status = (
+                            "Skeleton: previous valid pose overlay"
+                        )
+
+                except Exception:
+                    if (
+                        previous_skeleton is not None
+                        and previous_skeleton_time is not None
+                        and timestamp - previous_skeleton_time
+                        <= reuse_seconds
+                    ):
+                        annotated = previous_skeleton.copy()
+                        skeleton_status = (
+                            "Skeleton: previous valid pose overlay"
+                        )
+
+            annotated = _overlay(
+                annotated,
                 timestamp,
+                prediction,
+                skeleton_status,
             )
 
-            processed = preprocess_image(rgb, enhance_contrast)
-            observation = estimator.detect(processed)
+            height, width = gray.shape
 
-            respiratory_motion = calculate_respiratory_roi_motion(
-                previous_rgb=previous_rgb,
-                current_rgb=rgb,
-                previous_roi_gray=previous_respiratory_roi_gray,
-                observation=observation,
+            x0 = int(width * 0.25)
+            x1 = int(width * 0.75)
+            y0 = int(height * 0.25)
+            y1 = int(height * 0.80)
+
+            torso = gray[y0:y1, x0:x1]
+            respiratory_motion = None
+
+            if torso.size:
+                current_torso = cv2.resize(
+                    torso,
+                    (64, 64),
+                    interpolation=cv2.INTER_AREA,
+                )
+
+                if previous_torso is not None:
+                    respiratory_motion = float(
+                        np.mean(
+                            np.abs(
+                                current_torso.astype(
+                                    np.float32
+                                )
+                                - previous_torso.astype(
+                                    np.float32
+                                )
+                            )
+                        )
+                        / 255.0
+                    )
+
+                previous_torso = current_torso
+
+            rows.append(
+                {
+                    "timestamp": timestamp,
+                    "frame_index": frame_index,
+                    "posture": prediction.posture,
+                    "confidence": prediction.confidence,
+                    "movement": movement,
+                    "respiratory_motion": respiratory_motion,
+                    "skeleton_status": skeleton_status,
+                    "probabilities": prediction.probabilities,
+                }
             )
 
-            current_respiratory_roi_gray = respiratory_motion.pop(
-             "respiratory_roi_gray",
-            None,
+            evidence_frames.append(
+                VideoEvidenceFrame(
+                    timestamp=timestamp,
+                    frame_index=frame_index,
+                    original_rgb=frame_rgb,
+                    annotated_rgb=annotated,
+                    posture=prediction.posture,
+                    confidence=prediction.confidence,
+                    movement_score=movement,
+                    respiratory_motion=respiratory_motion,
+                    skeleton_status=skeleton_status,
+                )
             )
 
-            posture = estimate_posture(
-                observation, rgb.shape, overhead_lying_confirmed
-            )
+            previous_gray = gray
+            frame_index += 1
 
-            points = {point.index: point for point in observation.landmarks}
-            torso_usable = all(
-                index in points and usable(points[index])
-                for index in (11, 12, 23, 24)
-            )
-            posture_usable = bool(
-                observation.people_detected == 1
-                and torso_usable
-                and posture.label in cfg.POSTURE_CLASSES
-                and posture.label != "Unknown"
-            )
-
-            row = {
-                "timestamp_seconds": timestamp,
-                "elapsed_seconds": elapsed,
-                "timestamp_source": timestamp_source,
-                "frame_index": frame_index,
-                "posture": posture.label,
-                "posture_usable_estimate": posture_usable,
-                "posture_status": (
-                    "usable_estimate" if posture_usable else "Unknown"
-                ),
-                "people_detected": observation.people_detected,
-                "usable_landmark_count": sum(
-                    usable(point) for point in observation.landmarks
-                ),
-                "returned_landmark_count": len(observation.landmarks),
-                "analysis_width": rgb.shape[1],
-                "analysis_height": rgb.shape[0],
-                "explanation": posture.explanation,
-                "flow_interval_start_seconds": (
-                    previous_row["timestamp_seconds"]
-                    if previous_row is not None else None
-                ),
-                **posture.features,
-                **motion,
-                **respiratory_motion,
-            }
-
-            changed = posture_transition(previous_row, row)
-            row["posture_transition"] = changed
-            row["transition_from"] = (
-                previous_row["posture"] if changed else None
-            )
-            row["transition_to"] = posture.label if changed else None
-
-            sample_index = len(rows)
-            rows.append(row)
-
-            display = RepresentativeFrame(
-                sample_index=sample_index,
-                timestamp_seconds=timestamp,
-                frame_index=frame_index,
-                posture=posture.label,
-                image_rgb=draw_skeleton(rgb, observation),
-            )
-
-            if sample_index % representative_stride == 0:
-                representatives.append(display)
-                if len(representatives) > cfg.VIDEO_MAX_REPRESENTATIVE_FRAMES:
-                    representatives = representatives[::2]
-                    representative_stride *= 2
-
-            if changed:
-                highlight(previous_display, display, "posture transition")
-
-            high = bool(
-                motion["flow_valid"]
-                and motion["mean_flow_magnitude"]
-                >= cfg.MOVEMENT_BURST_THRESHOLD
-            )
-
-            if high:
-                if high_duration == 0:
-                    high_before = previous_display
-                high_duration += motion["flow_interval_seconds"]
-
-                if (
-                    not high_highlighted
-                    and high_duration >= cfg.MOVEMENT_BURST_MIN_DURATION_SECONDS
-                ):
-                    highlight(high_before, display, "movement burst onset")
-                    high_highlighted = True
-            else:
-                high_duration = 0.0
-                high_before = None
-                high_highlighted = False
-
-            previous_rgb = rgb
-            previous_respiratory_roi_gray = current_respiratory_roi_gray
-            previous_row = row
-            previous_display = display
-
-
-            interval = 1.0 / analysis_fps
-            next_sample_time = first_timestamp + (
-                math.floor(elapsed / interval) + 1
-            ) * interval
-
-            report(elapsed)
-
-            if len(rows) >= cfg.VIDEO_MAX_PROCESSED_FRAMES:
-                stop_reason = "Configured sampled-frame limit reached."
-                break
-        else:
-            stop_reason = "Configured decoded-frame safety limit reached."
-
-        if not rows:
-            raise VideoAnalysisError("No video frames could be analyzed.")
-
-        if (
-            previous_display is not None
-            and representatives[-1].sample_index != previous_display.sample_index
-        ):
-            if len(representatives) >= cfg.VIDEO_MAX_REPRESENTATIVE_FRAMES:
-                representatives.pop()
-            representatives.append(previous_display)
-
-        # Preserve bounded overview + recent significant moments.
-        # Unique sample indices keep paired thermal matching compatible.
-        selected = {
-            item.sample_index: item
-            for item in representatives
-        }
-        for item in highlights:
-            selected[item.sample_index] = item
-        representatives = [selected[index] for index in sorted(selected)]
-
-        results, motion_summary = finalize_temporal_results(pd.DataFrame(rows))
-
-        temporal_analysis = analyze_temporal_events(
-            results,
-            posture_window_seconds=cfg.TEMPORAL_POSTURE_WINDOW_SECONDS,
-            posture_min_transitions=cfg.TEMPORAL_POSTURE_MIN_TRANSITIONS,
-            respiratory_min_duration_seconds=(
-                cfg.TEMPORAL_RESPIRATORY_MIN_DURATION_SECONDS
-            ),
-            respiratory_low_motion_factor=(
-                cfg.TEMPORAL_RESPIRATORY_LOW_MOTION_FACTOR
-            ),
-        )
-
-        motion_summary["temporal_analysis"] = temporal_analysis
-
-        span = float(
-            results["timestamp_seconds"].iloc[-1]
-            - results["timestamp_seconds"].iloc[0]
-        )
-
-        if fallback_used:
-            warnings.append(
-                "Some timestamps use frame_index/source_fps. This assumes "
-                "constant frame rate and may be inaccurate for variable-frame-rate "
-                "video. Flow rates and paired timing inherit that limitation."
-            )
-
-        if motion_summary["valid_flow_intervals"] == 0:
-            warnings.append(
-                "No valid optical-flow intervals were available. Movement "
-                "intensity is unavailable, not zero. Inspect flow_status."
-            )
-
-        if progress is not None:
-            progress(1.0, f"Completed: {len(results):,} sampled frames.")
-
-        return VideoAnalysis(
-            metadata=metadata,
-            frame_results=results,
-            representative_frames=representatives,
-            decoded_frames=decoded,
-            analyzed_span_seconds=span,
-            stop_reason=stop_reason,
-            warnings=warnings,
-            motion_summary=motion_summary,
-        )
     finally:
         capture.release()
+
+    frames = pd.DataFrame(rows)
+
+    if frames.empty:
+        raise ValueError(
+            "No sampled frames were extracted."
+        )
+
+    posture_periods = _periods(frames)
+
+    movement_values = frames["movement"].dropna()
+
+    if len(movement_values):
+        movement_baseline = float(
+            movement_values.median()
+        )
+        movement_threshold = movement_baseline * 2.0
+    else:
+        movement_baseline = None
+        movement_threshold = None
+
+    movement_rows = []
+
+    if movement_threshold is not None:
+        for _, row in frames.iterrows():
+            value = row["movement"]
+
+            if (
+                value is not None
+                and np.isfinite(value)
+                and value > movement_threshold
+            ):
+                movement_rows.append(
+                    {
+                        "timestamp": row["timestamp"],
+                        "value": value,
+                        "baseline": movement_baseline,
+                    }
+                )
+
+    movement_events = _merge_events(
+        movement_rows,
+        "Excessive Movement Candidate",
+        sample_seconds,
+        sample_seconds * 1.5,
+    )
+
+    respiratory_values = frames[
+        "respiratory_motion"
+    ].dropna()
+
+    respiratory_events = pd.DataFrame()
+
+    minimum_duration = float(
+        getattr(
+            cfg,
+            "TEMPORAL_RESPIRATORY_MIN_DURATION_SECONDS",
+            10.0,
+        )
+    )
+
+    if len(respiratory_values) >= 4:
+        respiratory_baseline = float(
+            respiratory_values.median()
+        )
+
+        respiratory_threshold = (
+            respiratory_baseline * 0.50
+        )
+
+        low_rows = []
+
+        for _, row in frames.iterrows():
+            value = row["respiratory_motion"]
+
+            if (
+                value is not None
+                and np.isfinite(value)
+                and value < respiratory_threshold
+            ):
+                low_rows.append(
+                    {
+                        "timestamp": row["timestamp"],
+                        "value": value,
+                        "baseline": respiratory_baseline,
+                    }
+                )
+
+        grouped = _merge_events(
+            low_rows,
+            "Respiratory-Pause Candidate",
+            sample_seconds,
+            sample_seconds,
+        )
+
+        if not grouped.empty:
+            respiratory_events = grouped.loc[
+                grouped["duration_seconds"]
+                >= minimum_duration
+            ].copy()
+
+    score = _research_score(
+        frames,
+        movement_events,
+        respiratory_events,
+    )
+
+    return VideoAnalysis(
+        frame_results=frames,
+        posture_periods=posture_periods,
+        movement_events=movement_events,
+        respiratory_events=respiratory_events,
+        score=score,
+        evidence_frames=evidence_frames,
+    )

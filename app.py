@@ -1,7 +1,5 @@
-"""SleepGuardian-AI — image and modality-aware offline video analysis."""
+from __future__ import annotations
 
-from dataclasses import asdict
-import logging
 from pathlib import Path
 
 import numpy as np
@@ -9,253 +7,246 @@ import pandas as pd
 import streamlit as st
 
 from modules.pose_estimation import PoseEstimator, usable
-from modules.posture import estimate_posture
-from modules.preprocessing import load_image, preprocess_image
-from modules.visualization import draw_skeleton, encode_png
-from modules.modality_video_ui import render_modality_video
+from modules.preprocessing import (
+    load_image,
+    preprocess_pose_image,
+)
+from modules.trained_posture import TrainedPostureModel
+from modules.video_ui import render_video
+from modules.visualization import draw_skeleton
 from utils import config as cfg
 
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
+DISCLAIMER = (
+    "This system is an assistive research prototype and is not "
+    "a medical diagnostic device."
+)
 
-st.set_page_config(
-    page_title="SleepGuardian-AI",
-    page_icon="🌙",
-    layout="wide",
+PSEUDO_LABEL_NOTICE = (
+    "Posture labels are based on the dataset's documented 15/15/15 "
+    "posture organization; verify class ordering against representative "
+    "images."
 )
 
 
-@st.cache_resource(show_spinner=False)
-def get_pose_estimator(
-    model_path: str,
-    model_modified_ns: int,
-) -> PoseEstimator:
-    """Cache the estimator; invalidate when the model asset changes."""
-    return PoseEstimator(Path(model_path))
-
-
-@st.fragment
-def _download_annotated_png(png_data: bytes) -> None:
-    """Keep download-triggered reruns inside this fragment."""
-    st.download_button(
-        "Download annotated PNG",
-        data=png_data,
-        file_name="sleepguardian_annotated.png",
-        mime="image/png",
+@st.cache_resource
+def load_posture_model() -> TrainedPostureModel:
+    return TrainedPostureModel(
+        model_path="models/posture_model.pth",
+        classes_path="models/posture_classes.json",
+        preprocessing_path=(
+            "models/posture_preprocessing.json"
+        ),
     )
 
 
-def main() -> None:
-    st.title("SleepGuardian-AI")
-    st.caption("Contactless Sleep Monitoring")
-    st.warning(cfg.DISCLAIMER)
-    st.caption(
-        "Image and offline video analysis · Separate RGB/thermal modalities · "
-        "Research estimates only"
-    )
+@st.cache_resource
+def load_pose_estimator() -> PoseEstimator:
+    return PoseEstimator(cfg.POSE_MODEL_PATH)
 
-    try:
-        cfg.ensure_directories()
-    except OSError:
-        st.error(
-            "Cannot create application folders. Check folder permissions "
-            "and the configured output/model paths."
-        )
-        return
 
-    with st.sidebar:
-        st.header("Analysis settings")
-        mode = st.radio("Input mode", ["Image", "Video"])
-
-        input_type = "Night-time RGB"
-
-        if mode == "Image":
-            input_type = st.selectbox(
-                "Input Type",
-                ["IR / Night Vision", "Night-time RGB"],
-                help=(
-                    "User-supplied label; the application does not verify "
-                    "the sensor."
-                ),
-            )
-
-        enhance = st.checkbox(
-            "Enhance low-light contrast",
-            value=False,
-            help=(
-                "Optional CLAHE enhancement. In video analysis, this "
-                "applies to RGB only."
-            ),
-        )
-
-        overhead_confirmed = st.checkbox(
-            "Camera is overhead and the person is lying down",
-            value=False,
-            help=(
-                "Only confirm this when true. This assumption applies "
-                "to the image or RGB video used for posture estimation."
-            ),
-        )
-
-        st.caption(
-            f"Image limit: {cfg.MAX_IMAGE_MB} MB; "
-            f"{cfg.MAX_IMAGE_PIXELS:,} pixels."
-        )
-
-    if mode == "Video":
-        render_modality_video(
-            estimator_factory=get_pose_estimator,
-            enhance_contrast=enhance,
-            overhead_lying_confirmed=overhead_confirmed,
-        )
-        return
+def render_image(model: TrainedPostureModel) -> None:
+    st.header("Image Analysis")
 
     uploaded = st.file_uploader(
-        "Upload an image",
+        "Upload IR / night-vision or night-time RGB image",
         type=["jpg", "jpeg", "png"],
-        help="Use a clear, single-person image with visible torso landmarks.",
+    )
+
+    night_enhancement = st.checkbox(
+        "Night-time pose enhancement",
+        value=True,
+        help=(
+            "Used only for MediaPipe skeleton visualization. "
+            "ResNet18 remains the posture classifier."
+        ),
     )
 
     if uploaded is None:
         st.info("Upload an image to begin.")
         return
 
-    if uploaded.size > cfg.MAX_IMAGE_MB * 1024 * 1024:
-        st.error(f"Upload an image smaller than {cfg.MAX_IMAGE_MB} MB.")
+    try:
+        original = load_image(uploaded.getvalue())
+        prediction = model.predict(original)
+    except Exception as error:
+        st.error(f"Image analysis failed: {error}")
         return
 
-    if not st.button("Analyze image", type="primary"):
-        return
-
-    status = st.status("Processing image…", expanded=True)
+    annotated = original.copy()
+    skeleton_status = "Skeleton unavailable"
+    people_detected = 0
+    usable_landmarks = 0
+    returned_landmarks = 0
+    visibilities = []
 
     try:
-        status.write("Decoding and preprocessing")
-        original = load_image(uploaded.getvalue())
-        processed = preprocess_image(original, enhance)
+        estimator = load_pose_estimator()
 
-        model_path = cfg.POSE_MODEL_PATH
-        if not model_path.is_file():
-            raise FileNotFoundError(
-                "MediaPipe model is missing. Download "
-                "models/pose_landmarker_lite.task using the README."
+        inference_frame = preprocess_pose_image(
+            original,
+            enabled=night_enhancement,
+        )
+
+        observation = estimator.detect(inference_frame)
+        people_detected = observation.people_detected
+        returned_landmarks = len(observation.landmarks)
+        usable_landmarks = sum(
+            usable(point)
+            for point in observation.landmarks
+        )
+
+        visibilities = [
+            point.visibility
+            for point in observation.landmarks
+            if point.visibility is not None
+            and np.isfinite(point.visibility)
+        ]
+
+        if observation.people_detected == 1:
+            annotated = draw_skeleton(
+                original,
+                observation,
             )
+            skeleton_status = "Skeleton detected"
 
-        status.write("Estimating pose")
-        estimator = get_pose_estimator(
-            str(model_path),
-            model_path.stat().st_mtime_ns,
+    except Exception:
+        skeleton_status = "Skeleton unavailable"
+
+    st.subheader("Posture Classification")
+
+    left, right = st.columns(2)
+
+    left.metric(
+        "Predicted Posture",
+        prediction.posture,
+    )
+
+    right.metric(
+        "Confidence",
+        f"{prediction.confidence * 100:.1f}%",
+    )
+
+    st.subheader("Prediction confidence")
+
+    st.progress(
+        min(max(prediction.confidence, 0.0), 1.0),
+        text=f"{prediction.confidence * 100:.1f}%",
+    )
+
+    if prediction.confidence < 0.60:
+        st.warning(
+            "Low-confidence posture estimate — visual inspection recommended."
         )
-        observation = estimator.detect(processed)
 
-        status.write("Calculating geometric features")
-        posture = estimate_posture(
-            observation,
-            original.shape,
-            overhead_confirmed,
+    st.subheader("Class probabilities")
+
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "Posture": name,
+                    "Probability": f"{value * 100:.1f}%",
+                }
+                for name, value
+                in prediction.probabilities.items()
+            ]
+        ),
+        hide_index=True,
+        use_container_width=True,
+    )
+
+    first, second = st.columns(2)
+
+    first.image(
+        original,
+        caption="Original uploaded image",
+        use_container_width=True,
+    )
+
+    second.image(
+        annotated,
+        caption=f"Pose Visualization — {skeleton_status}",
+        use_container_width=True,
+    )
+
+    st.caption(
+        "The skeleton is a visual pose estimate and is separate "
+        "from the ResNet18 posture classification."
+    )
+
+    mean_visibility = (
+        f"{np.mean(visibilities):.3f}"
+        if visibilities
+        else "Unavailable"
+    )
+
+    st.subheader("Pose diagnostics")
+
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "Diagnostic": "People detected",
+                    "Value": people_detected,
+                },
+                {
+                    "Diagnostic": "Usable landmarks",
+                    "Value": (
+                        f"{usable_landmarks}/"
+                        f"{returned_landmarks}"
+                    ),
+                },
+                {
+                    "Diagnostic": "Mean visibility",
+                    "Value": mean_visibility,
+                },
+                {
+                    "Diagnostic": "Skeleton status",
+                    "Value": skeleton_status,
+                },
+            ]
+        ),
+        hide_index=True,
+        use_container_width=True,
+    )
+
+    st.info(PSEUDO_LABEL_NOTICE)
+    st.warning(DISCLAIMER)
+
+
+def main() -> None:
+    st.set_page_config(
+        page_title="SleepGuardian-AI",
+        page_icon="🌙",
+        layout="wide",
+    )
+
+    st.title("SleepGuardian-AI")
+    st.warning(DISCLAIMER)
+
+    if not Path("models/posture_model.pth").is_file():
+        st.error(
+            "Trained posture model not found. "
+            "Run the training script first."
         )
-        annotated = draw_skeleton(original, observation)
-
-        status.update(
-            label="Completed",
-            state="complete",
-            expanded=False,
-        )
-
-    except Exception as exc:
-        logger.exception("Image analysis failed")
-        status.update(label="Error", state="error", expanded=False)
-
-        if isinstance(exc, (ValueError, FileNotFoundError)):
-            st.error(str(exc))
-        else:
-            st.error(
-                "Analysis failed. Check the model asset, Python environment "
-                "and image format. Technical details are in the terminal."
-            )
         return
 
-    st.caption(
-        f"Input label: {input_type} · "
-        f"Analysis resolution: {original.shape[1]} × {original.shape[0]} · "
-        "Displayed original is orientation-corrected and size-limited."
+    try:
+        model = load_posture_model()
+    except Exception as error:
+        st.error(f"Could not load posture model: {error}")
+        return
+
+    mode = st.sidebar.radio(
+        "Analysis mode",
+        ["Image", "Video"],
     )
 
-    first, second, third = st.columns(3)
-    first.image(original, caption="Original", use_container_width=True)
-    second.image(
-        processed,
-        caption="Preprocessing result",
-        use_container_width=True,
-    )
-    third.image(
-        annotated,
-        caption="Skeleton on original — usable landmarks only",
-        use_container_width=True,
-    )
-
-    landmarks = observation.landmarks
-    usable_count = sum(usable(point) for point in landmarks)
-    visibility_values = [
-        point.visibility
-        for point in landmarks
-        if point.visibility is not None
-        and np.isfinite(point.visibility)
-    ]
-
-    a, b, c, d = st.columns(4)
-    a.metric("Research Estimate", posture.label)
-    b.metric("People detected", observation.people_detected)
-    c.metric(
-        "Usable / returned landmarks",
-        f"{usable_count} / {len(landmarks)}",
-    )
-    d.metric(
-        "Mean landmark visibility",
-        f"{np.mean(visibility_values):.2f}" if visibility_values else "N/A",
-    )
-
-    st.caption(
-        "MediaPipe returns per-landmark visibility/presence values. "
-        "Their mean is not a calibrated whole-pose or posture confidence."
-    )
-
-    st.subheader("Why this posture estimate?")
-    st.write(posture.explanation)
-
-    if posture.features:
-        st.dataframe(
-            pd.DataFrame(
-                posture.features.items(),
-                columns=["Feature", "Value"],
-            ),
-            hide_index=True,
-            use_container_width=True,
-        )
-
-    with st.expander("Runtime landmark details"):
-        if landmarks:
-            st.dataframe(
-                pd.DataFrame(asdict(point) for point in landmarks),
-                hide_index=True,
-                use_container_width=True,
-            )
-        else:
-            st.info("No unambiguous single-person landmarks are available.")
-
-        st.caption(
-            "Coordinates are MediaPipe runtime predictions, not SLP "
-            "ground-truth annotations. z is model-relative depth, "
-            "not a measured distance in meters."
-        )
-
-    _download_annotated_png(encode_png(annotated))
-
-    st.info(
-        "A single image cannot establish sleep duration, movement, respiratory "
-        "pauses, or sleep quality. No session score is generated in Image mode."
-    )
+    if mode == "Image":
+        render_image(model)
+    else:
+        render_video(model)
 
 
 if __name__ == "__main__":

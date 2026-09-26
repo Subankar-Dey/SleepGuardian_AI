@@ -1,180 +1,120 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 import json
+from pathlib import Path
 
-import joblib
 import numpy as np
-
-from modules.pose_estimation import PoseObservation, usable
-
-
-FEATURE_VERSION = 1
-REQUIRED_INDICES = tuple(range(33))
+import torch
+from PIL import Image
+from torchvision import models, transforms
 
 
 @dataclass
-class TrainedPostureEstimate:
-    label: str = "Unknown"
-    confidence: float = 0.0
-    explanation: str = ""
-
-
-def _point(observation: PoseObservation, index: int) -> np.ndarray | None:
-    if index >= len(observation.landmarks):
-        return None
-
-    landmark = observation.landmarks[index]
-    if not usable(landmark):
-        return None
-
-    return np.array([landmark.x, landmark.y, landmark.z], dtype=np.float32)
-
-
-def _angle(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
-    first = a - b
-    second = c - b
-
-    denominator = np.linalg.norm(first) * np.linalg.norm(second)
-    if denominator <= 1e-8:
-        return 0.0
-
-    cosine = np.dot(first, second) / denominator
-    return float(np.arccos(np.clip(cosine, -1.0, 1.0)) / np.pi)
-
-
-def extract_posture_features(
-    observation: PoseObservation,
-) -> tuple[np.ndarray | None, str]:
-    """Extract runtime MediaPipe features.
-
-    Returns:
-        (feature_vector, failure_reason)
-    """
-    if observation.people_detected != 1:
-        return None, "expected exactly one detected person"
-
-    points = [_point(observation, index) for index in REQUIRED_INDICES]
-    valid = [point is not None for point in points]
-
-    if not all(valid[index] for index in (11, 12, 23, 24)):
-        return None, "missing shoulder or hip landmarks"
-
-    shoulder_center = (points[11] + points[12]) / 2
-    hip_center = (points[23] + points[24]) / 2
-    torso_vector = hip_center - shoulder_center
-    torso_scale = float(np.linalg.norm(torso_vector))
-
-    if torso_scale <= 1e-5:
-        return None, "degenerate torso scale"
-
-    # Coordinates are translated to the shoulder center and torso-normalized.
-    coordinates = []
-    visibility = []
-    missingness = []
-
-    for index, point in enumerate(points):
-        if point is None:
-            coordinates.extend([0.0, 0.0, 0.0])
-            missingness.append(1.0)
-        else:
-            normalized = (point - shoulder_center) / torso_scale
-            coordinates.extend(normalized.tolist())
-            missingness.append(0.0)
-
-        landmark = observation.landmarks[index]
-        visibility.append(
-            float(landmark.visibility)
-            if landmark.visibility is not None
-            else 0.0
-        )
-
-    left_shoulder = points[11]
-    right_shoulder = points[12]
-    left_hip = points[23]
-    right_hip = points[24]
-
-    geometric = [
-        np.linalg.norm(left_shoulder - right_shoulder) / torso_scale,
-        np.linalg.norm(left_hip - right_hip) / torso_scale,
-        np.linalg.norm(left_shoulder - left_hip) / torso_scale,
-        np.linalg.norm(right_shoulder - right_hip) / torso_scale,
-        np.linalg.norm(left_shoulder - right_hip) / torso_scale,
-        np.linalg.norm(right_shoulder - left_hip) / torso_scale,
-        float(abs(left_shoulder[2] - right_shoulder[2]) / torso_scale),
-        float(abs(left_hip[2] - right_hip[2]) / torso_scale),
-        _angle(points[11], points[13], points[15])
-        if all(points[index] is not None for index in (11, 13, 15))
-        else 0.0,
-        _angle(points[12], points[14], points[16])
-        if all(points[index] is not None for index in (12, 14, 16))
-        else 0.0,
-        _angle(points[23], points[25], points[27])
-        if all(points[index] is not None for index in (23, 25, 27))
-        else 0.0,
-        _angle(points[24], points[26], points[28])
-        if all(points[index] is not None for index in (24, 26, 28))
-        else 0.0,
-    ]
-
-    features = np.asarray(
-        coordinates + geometric + visibility + missingness,
-        dtype=np.float32,
-    )
-
-    if not np.isfinite(features).all():
-        return None, "non-finite feature value"
-
-    return features, ""
+class PosturePrediction:
+    posture: str
+    confidence: float
+    probabilities: dict[str, float]
 
 
 class TrainedPostureModel:
     def __init__(
         self,
-        model_path: str | Path,
-        config_path: str | Path | None = None,
-    ) -> None:
-        self.model = joblib.load(model_path)
-
-        if config_path is None:
-            config_path = Path(model_path).with_name("feature_config.json")
-
-        with Path(config_path).open("r", encoding="utf-8") as stream:
-            self.config = json.load(stream)
-
-        self.abstention_threshold = float(
-            self.config.get("abstention_threshold", 0.60)
+        model_path: str | Path = "models/posture_model.pth",
+        classes_path: str | Path = "models/posture_classes.json",
+        preprocessing_path: str | Path = (
+            "models/posture_preprocessing.json"
+        ),
+    ):
+        self.device = torch.device(
+            "cuda" if torch.cuda.is_available() else "cpu"
         )
 
-    def predict(self, observation: PoseObservation) -> TrainedPostureEstimate:
-        features, reason = extract_posture_features(observation)
+        with Path(classes_path).open(
+            "r",
+            encoding="utf-8",
+        ) as stream:
+            class_data = json.load(stream)
 
-        if features is None:
-            return TrainedPostureEstimate(
-                explanation=f"Unknown: {reason}.",
-            )
+        self.classes = [
+            class_data[str(index)]
+            for index in range(len(class_data))
+        ]
 
-        probabilities = self.model.predict_proba(features.reshape(1, -1))[0]
-        index = int(np.argmax(probabilities))
-        confidence = float(probabilities[index])
-        label = str(self.model.classes_[index])
+        with Path(preprocessing_path).open(
+            "r",
+            encoding="utf-8",
+        ) as stream:
+            preprocessing = json.load(stream)
 
-        if confidence < self.abstention_threshold:
-            return TrainedPostureEstimate(
-                confidence=confidence,
-                explanation=(
-                    f"Unknown: maximum model probability {confidence:.3f} "
-                    f"is below the abstention threshold "
-                    f"{self.abstention_threshold:.3f}."
+        self.transform = transforms.Compose(
+            [
+                transforms.Resize(
+                    tuple(preprocessing["size"])
                 ),
+                transforms.ToTensor(),
+                transforms.Normalize(
+                    mean=preprocessing["mean"],
+                    std=preprocessing["std"],
+                ),
+            ]
+        )
+
+        self.model = models.resnet18(weights=None)
+        self.model.fc = torch.nn.Linear(
+            self.model.fc.in_features,
+            len(self.classes),
+        )
+
+        checkpoint = torch.load(
+            model_path,
+            map_location=self.device,
+        )
+
+        state_dict = checkpoint.get(
+            "model_state_dict",
+            checkpoint,
+        )
+
+        self.model.load_state_dict(state_dict)
+        self.model.to(self.device)
+        self.model.eval()
+
+    def predict(
+        self,
+        image_rgb: np.ndarray,
+    ) -> PosturePrediction:
+        if not isinstance(image_rgb, np.ndarray):
+            raise TypeError("image_rgb must be a NumPy array.")
+
+        if (
+            image_rgb.ndim != 3
+            or image_rgb.shape[2] != 3
+            or image_rgb.dtype != np.uint8
+        ):
+            raise ValueError(
+                "Expected RGB uint8 image with shape HxWx3."
             )
 
-        return TrainedPostureEstimate(
-            label=label,
+        image = Image.fromarray(image_rgb, mode="RGB")
+        tensor = self.transform(image).unsqueeze(0)
+        tensor = tensor.to(self.device)
+
+        with torch.no_grad():
+            logits = self.model(tensor)
+            probabilities = torch.softmax(
+                logits,
+                dim=1,
+            )[0].cpu().numpy()
+
+        best_index = int(np.argmax(probabilities))
+        confidence = float(probabilities[best_index])
+
+        return PosturePrediction(
+            posture=self.classes[best_index],
             confidence=confidence,
-            explanation=(
-                "Research estimate from the trained Random Forest model. "
-                "This is not a medical measurement."
-            ),
+            probabilities={
+                label: float(probabilities[index])
+                for index, label in enumerate(self.classes)
+            },
         )

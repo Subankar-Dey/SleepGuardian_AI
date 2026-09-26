@@ -1,0 +1,66 @@
+{
+  "split": "validation",
+  "warning": "Evaluation is against pseudo-labels and does not represent verified clinical or ground-truth posture accuracy.",
+  "samples": 1440,
+  "accuracy": 0.6256944444444444,
+  "balanced_accuracy": 0.6256944444444444,
+  "precision_macro": 0.6189932962985718,
+  "recall_macro": 0.6256944444444444,
+  "f1_macro": 0.616102074615373,
+  "f1_weighted": 0.616102074615373,
+  "classification_report": {
+    "0": {
+      "precision": 0.679465776293823,
+      "recall": 0.8479166666666667,
+      "f1-score": 0.7544022242817423,
+      "support": 480.0
+    },
+    "1": {
+      "precision": 0.5780590717299579,
+      "recall": 0.5708333333333333,
+      "f1-score": 0.5744234800838575,
+      "support": 480.0
+    },
+    "2": {
+      "precision": 0.5994550408719346,
+      "recall": 0.4583333333333333,
+      "f1-score": 0.5194805194805194,
+      "support": 480.0
+    },
+    "accuracy": 0.6256944444444444,
+    "macro avg": {
+      "precision": 0.6189932962985718,
+      "recall": 0.6256944444444444,
+      "f1-score": 0.616102074615373,
+      "support": 1440.0
+    },
+    "weighted avg": {
+      "precision": 0.6189932962985718,
+      "recall": 0.6256944444444444,
+      "f1-score": 0.616102074615373,
+      "support": 1440.0
+    }
+  },
+  "confusion_matrix": [
+    [
+      407,
+      51,
+      22
+    ],
+    [
+      81,
+      274,
+      125
+    ],
+    [
+      111,
+      149,
+      220
+    ]
+  ],
+  "classes": {
+    "0": "Supine",
+    "1": "Left Side",
+    "2": "Right Side"
+  }
+}
