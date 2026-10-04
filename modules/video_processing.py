@@ -29,6 +29,7 @@ class VideoEvidenceFrame:
     movement_score: float | None
     respiratory_motion: float | None
     skeleton_status: str
+    confirmed_posture: str | None = None
 
 
 @dataclass
@@ -84,6 +85,11 @@ def _flow_score(
 
 
 def _periods(frames: pd.DataFrame) -> pd.DataFrame:
+    posture_column = (
+        "confirmed_posture"
+        if "confirmed_posture" in frames.columns
+        else "posture"
+    )
     columns = [
         "posture",
         "start_seconds",
@@ -96,10 +102,10 @@ def _periods(frames: pd.DataFrame) -> pd.DataFrame:
 
     periods = []
     start_index = 0
-    current_posture = frames.iloc[0]["posture"]
+    current_posture = frames.iloc[0][posture_column]
 
     for index in range(1, len(frames)):
-        next_posture = frames.iloc[index]["posture"]
+        next_posture = frames.iloc[index][posture_column]
 
         if next_posture == current_posture:
             continue
@@ -341,8 +347,14 @@ def _research_score(
     respiratory_events: pd.DataFrame,
 ) -> dict:
     transitions = int(
-        frames["posture"].ne(
-            frames["posture"].shift()
+        frames.get(
+            "confirmed_posture",
+            frames["posture"],
+        ).ne(
+            frames.get(
+                "confirmed_posture",
+                frames["posture"],
+            ).shift()
         ).sum()
         - 1
     )
@@ -438,6 +450,13 @@ def analyze_video(
     previous_torso = None
     previous_skeleton = None
     previous_skeleton_time = None
+    posture_history: deque[tuple[str, float]] = deque(
+        maxlen=int(getattr(cfg, "TEMPORAL_POSTURE_SMOOTHING_SAMPLES", 3))
+    )
+    confirmed_posture = None
+    pending_posture = None
+    pending_count = 0
+    confirmed_transitions = []
     frame_index = 0
 
     reuse_seconds = float(
@@ -477,6 +496,36 @@ def analyze_video(
             )
 
             prediction = model.predict(frame_rgb)
+            raw_posture = prediction.posture
+            raw_confidence = float(prediction.confidence)
+            posture_history.append((raw_posture, raw_confidence))
+
+            min_confidence = float(getattr(cfg, "TEMPORAL_POSTURE_MIN_CONFIDENCE", 0.45))
+            confirmation_samples = int(getattr(cfg, "TEMPORAL_POSTURE_CONFIRMATION_SAMPLES", 2))
+            candidate_posture = raw_posture if raw_confidence >= min_confidence else confirmed_posture
+
+            if confirmed_posture is None:
+                confirmed_posture = candidate_posture
+            elif candidate_posture == confirmed_posture:
+                pending_posture = None
+                pending_count = 0
+            elif candidate_posture is not None:
+                if pending_posture == candidate_posture:
+                    pending_count += 1
+                else:
+                    pending_posture = candidate_posture
+                    pending_count = 1
+                if pending_count >= confirmation_samples:
+                    previous_confirmed = confirmed_posture
+                    confirmed_posture = candidate_posture
+                    confirmed_transitions.append({
+                        "timestamp": timestamp,
+                        "previous_posture": previous_confirmed,
+                        "new_posture": confirmed_posture,
+                        "support_confidence": raw_confidence,
+                    })
+                    pending_posture = None
+                    pending_count = 0
 
             annotated = frame_rgb.copy()
             skeleton_status = "Skeleton unavailable"
@@ -570,6 +619,13 @@ def analyze_video(
                     "frame_index": frame_index,
                     "posture": prediction.posture,
                     "confidence": prediction.confidence,
+                    "posture_raw": raw_posture,
+                    "posture_raw_confidence": raw_confidence,
+                    "confirmed_posture": confirmed_posture,
+                    "posture_transition": bool(
+                        confirmed_transitions
+                        and confirmed_transitions[-1]["timestamp"] == timestamp
+                    ),
                     "movement": movement,
                     "respiratory_motion": respiratory_motion,
                     "skeleton_status": skeleton_status,
@@ -588,6 +644,7 @@ def analyze_video(
                     movement_score=movement,
                     respiratory_motion=respiratory_motion,
                     skeleton_status=skeleton_status,
+                    confirmed_posture=confirmed_posture,
                 )
             )
 
