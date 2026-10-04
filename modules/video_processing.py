@@ -198,12 +198,25 @@ def _merge_events(
     sample_seconds: float,
     merge_gap: float,
 ) -> pd.DataFrame:
+    """Merge consecutive qualifying samples into coherent events.
+    
+    Args:
+        rows: List of qualifying samples with timestamp, value, baseline
+        event_type: Event type label
+        sample_seconds: Sampling interval
+        merge_gap: Maximum gap to merge consecutive samples
+    
+    Returns:
+        DataFrame with merged events including duration, peak/mean values, and reason
+    """
     columns = [
         "event_type",
         "start_timestamp",
         "end_timestamp",
         "duration_seconds",
         "peak_movement_score",
+        "mean_respiratory_motion",
+        "minimum_respiratory_motion",
         "baseline",
         "reason",
     ]
@@ -271,15 +284,10 @@ def _merge_events(
                     ),
                     "baseline": current["baseline"],
                     "reason": (
-                        "Consecutive sampled movement values exceeded "
-                        "the observed baseline. This is a research "
-                        "candidate and is not automatically abnormal."
+                        "Movement score exceeded the local baseline for consecutive sampled frames."
                         if event_type.startswith("Excessive")
                         else
-                        "Torso-region motion remained continuously below "
-                        "the observed respiratory-motion baseline. "
-                        "This is a research estimate and does not "
-                        "constitute clinical apnea diagnosis."
+                        "Torso respiratory-motion proxy remained substantially below the local baseline for the required duration."
                     ),
                 }
             )
@@ -326,15 +334,10 @@ def _merge_events(
                 ),
                 "baseline": current["baseline"],
                 "reason": (
-                    "Consecutive sampled movement values exceeded "
-                    "the observed baseline. This is a research "
-                    "candidate and is not automatically abnormal."
+                    "Movement score exceeded the local baseline for consecutive sampled frames."
                     if event_type.startswith("Excessive")
                     else
-                    "Torso-region motion remained continuously below "
-                    "the observed respiratory-motion baseline. "
-                    "This is a research estimate and does not "
-                    "constitute clinical apnea diagnosis."
+                    "Torso respiratory-motion proxy remained substantially below the local baseline for the required duration."
                 ),
             }
         )
@@ -463,8 +466,8 @@ def analyze_video(
     reuse_seconds = float(
         getattr(
             cfg,
-            "POSE_SKELETON_REUSE_SECONDS",
-            4.0,
+            "TEMPORAL_SKELETON_FALLBACK_SECONDS",
+            3.0,
         )
     )
 
