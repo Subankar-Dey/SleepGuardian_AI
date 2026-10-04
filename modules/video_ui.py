@@ -26,18 +26,31 @@ def _show_timeline(frames: pd.DataFrame) -> None:
         "Right Side": 2,
     }
 
+    # Use confirmed_posture if available, otherwise fall back to raw posture
+    posture_column = (
+        "confirmed_posture"
+        if "confirmed_posture" in frames.columns
+        else "posture"
+    )
+
     usable = frames[
-        frames["posture"].isin(positions)
+        frames[posture_column].isin(positions)
     ]
 
     figure, axis = plt.subplots(figsize=(11, 3))
 
     try:
         if not usable.empty:
+            # Use confidence from raw predictions for color mapping
+            confidence_column = (
+                "confidence"
+                if "confidence" in usable.columns
+                else "posture_raw_confidence"
+            )
             axis.scatter(
                 usable["timestamp"],
-                usable["posture"].map(positions),
-                c=usable["confidence"],
+                usable[posture_column].map(positions),
+                c=usable.get(confidence_column, 0.5),
                 cmap="viridis",
                 vmin=0,
                 vmax=1,
@@ -47,7 +60,7 @@ def _show_timeline(frames: pd.DataFrame) -> None:
         axis.set_yticks(list(positions.values()))
         axis.set_yticklabels(list(positions.keys()))
         axis.set_xlabel("Video time (seconds)")
-        axis.set_ylabel("ResNet18 posture")
+        axis.set_ylabel("Confirmed posture")
         axis.grid(alpha=0.3)
         st.pyplot(figure)
     finally:
@@ -111,24 +124,21 @@ def _show_evidence(evidence) -> None:
         use_container_width=True,
     )
 
+    frame_details = {
+        "Timestamp": selected.timestamp,
+        "Frame index": selected.frame_index,
+        "Raw posture": selected.posture,
+        "Raw confidence": f"{selected.confidence * 100:.1f}%",
+        "Skeleton status": selected.skeleton_status,
+        "Movement score": selected.movement_score,
+        "Respiratory motion": selected.respiratory_motion,
+    }
+    
+    if selected.confirmed_posture is not None:
+        frame_details["Confirmed posture"] = selected.confirmed_posture
+    
     st.dataframe(
-        pd.DataFrame(
-            [
-                {
-                    "Timestamp": selected.timestamp,
-                    "Frame index": selected.frame_index,
-                    "Posture": selected.posture,
-                    "Confidence": (
-                        f"{selected.confidence * 100:.1f}%"
-                    ),
-                    "Skeleton status": selected.skeleton_status,
-                    "Movement score": selected.movement_score,
-                    "Respiratory motion": (
-                        selected.respiratory_motion
-                    ),
-                }
-            ]
-        ),
+        pd.DataFrame([frame_details]),
         hide_index=True,
         use_container_width=True,
     )
@@ -252,8 +262,15 @@ def render_video(model) -> None:
 
     st.subheader("Posture distribution")
 
+    # Use confirmed_posture if available
+    posture_column = (
+        "confirmed_posture"
+        if "confirmed_posture" in frames.columns
+        else "posture"
+    )
+
     st.dataframe(
-        frames["posture"]
+        frames[posture_column]
         .value_counts()
         .rename_axis("Posture")
         .reset_index(name="Samples"),
@@ -268,17 +285,24 @@ def render_video(model) -> None:
         use_container_width=True,
     )
 
+    # Use confirmed_posture for transition counting if available
+    posture_column = (
+        "confirmed_posture"
+        if "confirmed_posture" in frames.columns
+        else "posture"
+    )
+
     transitions = max(
         0,
         int(
-            frames["posture"].ne(
-                frames["posture"].shift()
+            frames[posture_column].ne(
+                frames[posture_column].shift()
             ).sum()
             - 1
         ),
     )
 
-    st.metric("Posture transitions", transitions)
+    st.metric("Confirmed posture transitions", transitions)
 
     _show_evidence(result.evidence_frames)
 
