@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 import pandas as pd
 
-from modules.pose_estimation import PoseEstimator
+from modules.pose_estimation import PoseEstimator, usable
 from modules.preprocessing import preprocess_pose_image
 from modules.trained_posture import (
     PosturePrediction,
@@ -41,6 +41,7 @@ class VideoAnalysis:
     respiratory_events: pd.DataFrame
     score: dict
     evidence_frames: list[VideoEvidenceFrame]
+    confirmed_transitions: list[dict] | None = None
 
 
 def save_uploaded_video(uploaded_file) -> Path:
@@ -454,6 +455,8 @@ def analyze_video(
     previous_torso = None
     previous_skeleton = None
     previous_skeleton_time = None
+    previous_skeleton_validity = 0
+
     posture_history: deque[tuple[str, float]] = deque(
         maxlen=int(getattr(cfg, "TEMPORAL_POSTURE_SMOOTHING_SAMPLES", 3))
     )
@@ -532,7 +535,9 @@ def analyze_video(
                     pending_count = 0
 
             annotated = frame_rgb.copy()
-            skeleton_status = "Skeleton unavailable"
+            skeleton_status = "Skeleton: unavailable"
+            fresh_pose_valid = False
+            current_observation = None
 
             if pose_estimator is not None:
                 try:
@@ -545,24 +550,34 @@ def analyze_video(
                         inference_rgb
                     )
 
-                    if observation.people_detected == 1:
-                        annotated = draw_skeleton(
-                            frame_rgb,
-                            observation,
-                        )
-                        previous_skeleton = annotated.copy()
+                    current_observation = observation
+                    valid_landmarks = sum(usable(point) for point in observation.landmarks)
+                    fresh_pose_valid = bool(
+                        observation.people_detected == 1
+                        and valid_landmarks >= int(getattr(cfg, "POSTURE_MIN_REQUIRED_LANDMARKS", 8))
+                    )
+
+                    if fresh_pose_valid:
+                        annotated = draw_skeleton(frame_rgb, observation)
+                        previous_skeleton = observation
                         previous_skeleton_time = timestamp
-                        skeleton_status = "Skeleton detected"
+                        previous_skeleton_validity = valid_landmarks
+                        skeleton_status = "Skeleton: detected"
+                    elif (
+                        movement is not None
+                        and movement > float(getattr(cfg, "MOVEMENT_BURST_THRESHOLD", 0.01))
+                    ):
+                        previous_skeleton = None
+                        previous_skeleton_time = None
+                        skeleton_status = "Skeleton: unavailable"
                     elif (
                         previous_skeleton is not None
                         and previous_skeleton_time is not None
                         and timestamp - previous_skeleton_time
                         <= reuse_seconds
                     ):
-                        annotated = previous_skeleton.copy()
-                        skeleton_status = (
-                            "Skeleton: previous valid pose overlay"
-                        )
+                        annotated = draw_skeleton(frame_rgb, previous_skeleton)
+                        skeleton_status = "Skeleton: previous valid pose overlay"
 
                 except Exception:
                     if (
@@ -571,10 +586,8 @@ def analyze_video(
                         and timestamp - previous_skeleton_time
                         <= reuse_seconds
                     ):
-                        annotated = previous_skeleton.copy()
-                        skeleton_status = (
-                            "Skeleton: previous valid pose overlay"
-                        )
+                        annotated = draw_skeleton(frame_rgb, previous_skeleton)
+                        skeleton_status = "Skeleton: previous valid pose overlay"
 
             annotated = _overlay(
                 annotated,
@@ -592,8 +605,9 @@ def analyze_video(
 
             torso = gray[y0:y1, x0:x1]
             respiratory_motion = None
+            respiratory_valid = False
 
-            if torso.size:
+            if torso.size and fresh_pose_valid:
                 current_torso = cv2.resize(
                     torso,
                     (64, 64),
@@ -616,6 +630,10 @@ def analyze_video(
                     )
 
                 previous_torso = current_torso
+                respiratory_valid = respiratory_motion is not None
+            else:
+                # Invalid pose observations break respiratory continuity.
+                previous_torso = None
 
             rows.append(
                 {
@@ -632,6 +650,7 @@ def analyze_video(
                     ),
                     "movement": movement,
                     "respiratory_motion": respiratory_motion,
+                    "respiratory_valid": respiratory_valid,
                     "skeleton_status": skeleton_status,
                     "probabilities": prediction.probabilities,
                 }
@@ -771,4 +790,5 @@ def analyze_video(
         respiratory_events=respiratory_events,
         score=score,
         evidence_frames=evidence_frames,
+        confirmed_transitions=confirmed_transitions,
     )
