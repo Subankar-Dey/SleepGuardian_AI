@@ -132,6 +132,7 @@ def _show_evidence(evidence) -> None:
         "Skeleton status": selected.skeleton_status,
         "Movement score": selected.movement_score,
         "Respiratory motion": selected.respiratory_motion,
+        "Respiratory valid": selected.respiratory_valid,
     }
     
     if selected.confirmed_posture is not None:
@@ -344,6 +345,7 @@ def render_video(model) -> None:
     )
 
     st.caption(
-        "ResNet18 is the posture classifier. MediaPipe skeletons "
-        "are visualization evidence only."
+        "ResNet18 is the posture classifier. MediaPipe skeletons are "
+        "visualization evidence only. Respiratory motion is a video-derived "
+        "proxy; candidates are not medical diagnoses and AHI is not calculated."
     )

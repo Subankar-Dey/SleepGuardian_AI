@@ -31,6 +31,7 @@ class VideoEvidenceFrame:
     respiratory_motion: float | None
     skeleton_status: str
     confirmed_posture: str | None = None
+    respiratory_valid: bool = False
 
 
 @dataclass
@@ -530,6 +531,7 @@ def analyze_video(
                         "previous_posture": previous_confirmed,
                         "new_posture": confirmed_posture,
                         "support_confidence": raw_confidence,
+                        "reason": "Candidate posture persisted for the required number of samples before confirmation.",
                     })
                     pending_posture = None
                     pending_count = 0
@@ -668,6 +670,7 @@ def analyze_video(
                     respiratory_motion=respiratory_motion,
                     skeleton_status=skeleton_status,
                     confirmed_posture=confirmed_posture,
+                    respiratory_valid=respiratory_valid,
                 )
             )
 
@@ -743,7 +746,9 @@ def analyze_video(
         )
 
         respiratory_threshold = (
-            respiratory_baseline * 0.50
+            respiratory_baseline * float(
+                getattr(cfg, "TEMPORAL_RESPIRATORY_LOW_MOTION_FACTOR", 0.5)
+            )
         )
 
         low_rows = []
