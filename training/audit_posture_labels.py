@@ -11,6 +11,7 @@ import argparse
 import json
 import random
 from pathlib import Path
+import sys
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -24,6 +25,7 @@ except ModuleNotFoundError as error:
     if error.name != "training":
         raise
     # Supports: python training/audit_posture_labels.py ...
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from train_posture_model import (  # type: ignore[no-redef]
         CLASS_ORDER,
         discover_slp,
