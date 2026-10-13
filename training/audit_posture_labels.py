@@ -14,11 +14,21 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from training.train_posture_model import (
-    CLASS_ORDER,
-    discover_slp,
-    discover_vip,
-)
+try:
+    from training.train_posture_model import (
+        CLASS_ORDER,
+        discover_slp,
+        discover_vip,
+    )
+except ModuleNotFoundError as error:
+    if error.name != "training":
+        raise
+    # Supports: python training/audit_posture_labels.py ...
+    from train_posture_model import (  # type: ignore[no-redef]
+        CLASS_ORDER,
+        discover_slp,
+        discover_vip,
+    )
 
 
 def parse_args() -> argparse.Namespace:
@@ -123,7 +133,8 @@ def create_contact_sheet(
 
         metadata = (
             f"dataset: {record['dataset']} | split: {record['split']}\n"
-            f"subject: {record['subject']} | sequence: {record['sequence']}\n"
+            f"subject: {record['subject']} | modality: {record['modality']}\n"
+            f"cover: {record.get('cover_condition', '')} | sequence: {record['sequence']}\n"
             f"assigned: {label}\n"
             f"image: {path}"
         )
@@ -148,6 +159,8 @@ def main() -> None:
                 "dataset": record["dataset"],
                 "split": record["split"],
                 "subject": record["subject"],
+                "modality": record["modality"],
+                "cover_condition": record.get("cover_condition", ""),
                 "source_sequence": record["sequence"],
                 "image_path": str(record["image"]),
                 "assigned_label": label,
