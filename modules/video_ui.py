@@ -61,7 +61,11 @@ def _show_timeline(frames: pd.DataFrame) -> None:
         axis.set_yticklabels(list(positions.keys()))
         axis.set_xlabel("Video time (seconds)")
         axis.set_ylabel("Confirmed posture")
-        axis.grid(alpha=0.3)
+            axis.grid(alpha=0.3)
+        st.caption(
+            "Timeline shows confirmed posture. Point color represents raw "
+            "ResNet18 confidence; confidence is not calibrated probability."
+        )
         st.pyplot(figure)
     finally:
         plt.close(figure)
@@ -91,8 +95,8 @@ def _show_evidence(evidence) -> None:
                 item.annotated_rgb,
                 caption=(
                     f"{item.timestamp:.1f} s · "
-                    f"{item.posture} · "
-                    f"{item.confidence * 100:.1f}%\n"
+                    f"Raw: {item.posture} ({item.confidence * 100:.1f}%) · "
+                    f"Confirmed: {item.confirmed_posture or 'pending'}\n"
                     f"{item.skeleton_status}"
                 ),
                 use_container_width=True,
@@ -117,8 +121,8 @@ def _show_evidence(evidence) -> None:
         selected.annotated_rgb,
         caption=(
             f"{selected.timestamp:.1f} s · "
-            f"{selected.posture} · "
-            f"{selected.confidence * 100:.1f}% · "
+            f"Raw: {selected.posture} ({selected.confidence * 100:.1f}%) · "
+            f"Confirmed: {selected.confirmed_posture or 'pending'} · "
             f"{selected.skeleton_status}"
         ),
         use_container_width=True,
@@ -304,6 +308,11 @@ def render_video(model) -> None:
     )
 
     st.metric("Confirmed posture transitions", transitions)
+    st.caption(
+        "Raw confidence is a model score, not a calibrated probability. "
+        "Low-confidence raw predictions remain visible but may be suppressed "
+        "from confirmed posture."
+    )
 
     if result.confirmed_transitions:
         st.dataframe(
