@@ -225,6 +225,11 @@ def main() -> None:
 
     st.title("SleepGuardian-AI")
     st.warning(DISCLAIMER)
+    st.markdown(
+        f"<div style='margin-top:0.25rem;color:#8993a4;font-size:0.78rem;"
+        f"text-align:center'>{render_footer()}</div>",
+        unsafe_allow_html=True,
+    )
 
     if not Path("models/posture_model.pth").is_file():
         st.error(
@@ -249,11 +254,6 @@ def main() -> None:
     else:
         render_video(model)
 
-    st.markdown(
-        f"<div style='margin-top:2rem;color:#8993a4;font-size:0.78rem;"
-        f"text-align:center'>{render_footer()}</div>",
-        unsafe_allow_html=True,
-    )
 
 
 if __name__ == "__main__":
