@@ -15,6 +15,7 @@ from modules.trained_posture import TrainedPostureModel
 from modules.video_ui import render_video
 from modules.visualization import draw_skeleton
 from utils import config as cfg
+from utils.version import render_footer
 
 
 DISCLAIMER = (
@@ -247,6 +248,12 @@ def main() -> None:
         render_image(model)
     else:
         render_video(model)
+
+    st.markdown(
+        f"<div style='margin-top:2rem;color:#8993a4;font-size:0.78rem;"
+        f"text-align:center'>{render_footer()}</div>",
+        unsafe_allow_html=True,
+    )
 
 
 if __name__ == "__main__":
