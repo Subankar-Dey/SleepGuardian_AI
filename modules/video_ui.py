@@ -61,7 +61,7 @@ def _show_timeline(frames: pd.DataFrame) -> None:
         axis.set_yticklabels(list(positions.keys()))
         axis.set_xlabel("Video time (seconds)")
         axis.set_ylabel("Confirmed posture")
-            axis.grid(alpha=0.3)
+        axis.grid(alpha=0.3)
         st.caption(
             "Timeline shows confirmed posture. Point color represents raw "
             "ResNet18 confidence; confidence is not calibrated probability."
