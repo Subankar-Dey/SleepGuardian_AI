@@ -24,9 +24,11 @@ DISCLAIMER = (
 )
 
 PSEUDO_LABEL_NOTICE = (
-    "Posture labels are based on the dataset's documented 15/15/15 "
-    "posture organization; verify class ordering against representative "
-    "images."
+    "Posture labels follow the current training discovery rule: each "
+    "complete 45-image sequence is assigned in sorted order as 15 Supine, "
+    "15 Left Side, and 15 Right Side. This is pseudo-label agreement, not "
+    "independently verified ground truth; audit representative frames before "
+    "drawing accuracy conclusions."
 )
 
 
@@ -225,11 +227,6 @@ def main() -> None:
 
     st.title("SleepGuardian-AI")
     st.warning(DISCLAIMER)
-    st.markdown(
-        f"<div style='margin-top:0.25rem;color:#8993a4;font-size:0.78rem;"
-        f"text-align:center'>{render_footer()}</div>",
-        unsafe_allow_html=True,
-    )
 
     if not Path("models/posture_model.pth").is_file():
         st.error(
@@ -254,6 +251,11 @@ def main() -> None:
     else:
         render_video(model)
 
+    st.markdown(
+        f"<div style='margin-top:2rem;color:#8993a4;font-size:0.78rem;"
+        f"text-align:center'>{render_footer()}</div>",
+        unsafe_allow_html=True,
+    )
 
 
 if __name__ == "__main__":
