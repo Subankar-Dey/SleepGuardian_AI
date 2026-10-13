@@ -229,6 +229,20 @@ def build_records_for_subjects(
                 continue
 
             sequence_name = sequence_dir.name
+            modality_index = next(
+                (
+                    index
+                    for index, part in enumerate(sequence_dir.parts)
+                    if str(part).lower() == modality.lower()
+                ),
+                None,
+            )
+            cover_condition = (
+                sequence_dir.parts[modality_index + 1]
+                if modality_index is not None
+                and modality_index + 1 < len(sequence_dir.parts) - 1
+                else ""
+            )
 
             for index, image_path in enumerate(images):
                 absolute_path = str(
@@ -247,6 +261,7 @@ def build_records_for_subjects(
                         "subject": subject_id,
                         "group": group,
                         "modality": modality,
+                        "cover_condition": cover_condition,
                         "sequence": sequence_name,
                         "image": image_path,
                         "label": min(index // 15, 2),
