@@ -43,11 +43,9 @@ DISCLAIMER = (
 
 
 POSTURE_CLASSES = (
-    "Supine/Back",
+    "Supine",
     "Left Side",
     "Right Side",
-    "Prone/Stomach",
-    "Unknown",
 )
 
 

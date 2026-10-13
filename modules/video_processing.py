@@ -352,19 +352,11 @@ def _research_score(
     movement_events: pd.DataFrame,
     respiratory_events: pd.DataFrame,
 ) -> dict:
+    posture_series = frames.get("confirmed_posture", frames["posture"])
+    posture_series = posture_series.where(posture_series.notna())
     transitions = int(
-        frames.get(
-            "confirmed_posture",
-            frames["posture"],
-        ).ne(
-            frames.get(
-                "confirmed_posture",
-                frames["posture"],
-            ).shift()
-        ).sum()
-        - 1
+        posture_series.dropna().ne(posture_series.dropna().shift()).sum() - 1
     )
-
     transitions = max(0, transitions)
 
     movement_penalty = min(
@@ -730,7 +722,18 @@ def analyze_video(
         "respiratory_motion"
     ].dropna()
 
-    respiratory_events = pd.DataFrame()
+    respiratory_event_columns = [
+        "event_type",
+        "start_timestamp",
+        "end_timestamp",
+        "duration_seconds",
+        "peak_movement_score",
+        "mean_respiratory_motion",
+        "minimum_respiratory_motion",
+        "baseline",
+        "reason",
+    ]
+    respiratory_events = pd.DataFrame(columns=respiratory_event_columns)
 
     minimum_duration = float(
         getattr(
