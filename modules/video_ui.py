@@ -305,6 +305,13 @@ def render_video(model) -> None:
 
     st.metric("Confirmed posture transitions", transitions)
 
+    if result.confirmed_transitions:
+        st.dataframe(
+            pd.DataFrame(result.confirmed_transitions),
+            hide_index=True,
+            use_container_width=True,
+        )
+
     _show_evidence(result.evidence_frames)
 
     st.subheader("Excessive Movement Candidates")

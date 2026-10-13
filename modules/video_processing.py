@@ -448,7 +448,6 @@ def analyze_video(
     previous_torso = None
     previous_skeleton = None
     previous_skeleton_time = None
-    previous_skeleton_validity = 0
 
     posture_history: deque[tuple[str, float]] = deque(
         maxlen=int(getattr(cfg, "TEMPORAL_POSTURE_SMOOTHING_SAMPLES", 3))
@@ -531,8 +530,6 @@ def analyze_video(
             annotated = frame_rgb.copy()
             skeleton_status = "Skeleton: unavailable"
             fresh_pose_valid = False
-            current_observation = None
-
             if pose_estimator is not None:
                 try:
                     inference_rgb = preprocess_pose_image(
@@ -544,7 +541,6 @@ def analyze_video(
                         inference_rgb
                     )
 
-                    current_observation = observation
                     valid_landmarks = sum(usable(point) for point in observation.landmarks)
                     fresh_pose_valid = bool(
                         observation.people_detected == 1
@@ -555,7 +551,6 @@ def analyze_video(
                         annotated = draw_skeleton(frame_rgb, observation)
                         previous_skeleton = observation
                         previous_skeleton_time = timestamp
-                        previous_skeleton_validity = valid_landmarks
                         skeleton_status = "Skeleton: detected"
                     elif (
                         movement is not None
