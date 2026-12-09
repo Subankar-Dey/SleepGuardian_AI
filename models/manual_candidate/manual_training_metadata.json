@@ -1,0 +1,25 @@
+{
+  "classes": [
+    "Supine",
+    "Left Side",
+    "Right Side"
+  ],
+  "confirmed_frame_count": 165,
+  "class_counts": {
+    "Supine": 146,
+    "Right Side": 11,
+    "Left Side": 8
+  },
+  "videos_per_class": {
+    "Supine": 4,
+    "Left Side": 1,
+    "Right Side": 1
+  },
+  "epochs_requested": 8,
+  "best_epoch_by_training_loss": 7,
+  "best_training_loss": 0.05509519020450257,
+  "base_model": "C:\\Users\\ashwi\\OneDrive\\Desktop\\SleepGuardian-AI\\models\\posture_model.pth",
+  "labels_csv": "C:\\Users\\ashwi\\OneDrive\\Desktop\\SleepGuardian-AI\\data\\manual_posture_labels\\labels.csv",
+  "validation_accuracy": null,
+  "evaluation_note": "No unbiased validation metric was computed. Left Side and Right Side labels come from one source video. Evaluate on independently labeled footage before promoting this candidate."
+}

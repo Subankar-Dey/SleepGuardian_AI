@@ -1,19 +1,22 @@
 .venv/
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
 
+dataset/
 data/dataset/
-
+data/manual_posture_labels/
 outputs/
+debug-storybook.log
+node_modules/
+*.tsbuildinfo
+
+frontend/node_modules/
+frontend/dist/
 
 models/posture_model/
 
-.streamlit/
+.streamlit/*
+!.streamlit/config.toml
+.env
 .DS_Store
-Thumbs.db.venv/
-__pycache__/
-*.pyc
-dataset/
-outputs/
-data/dataset/
+Thumbs.db

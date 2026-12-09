@@ -1,10 +1,17 @@
 streamlit==1.41.1
+fastapi>=0.115,<1
+uvicorn[standard]>=0.32,<1
+python-multipart>=0.0.12,<1
+pyarrow<26
 torch
 torchvision
 opencv-contrib-python==4.11.0.86
+mediapipe==0.10.21
+protobuf>=4.25.3,<5
 numpy==1.26.4
 pandas==2.2.3
 matplotlib==3.9.4
+plotly>=5.18,<8
 Pillow==11.1.0
 scikit-learn==1.6.1
 joblib==1.4.2

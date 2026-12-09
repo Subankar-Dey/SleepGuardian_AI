@@ -27,6 +27,9 @@ def draw_skeleton(
 ) -> np.ndarray:
     annotated = original_rgb.copy()
     height, width = annotated.shape[:2]
+    stroke_scale = min(4, max(1, round(max(width, height) / 640)))
+    line_thickness = max(1, cfg.SKELETON_THICKNESS * stroke_scale)
+    landmark_radius = max(2, cfg.LANDMARK_RADIUS * stroke_scale)
     points = {
         point.index: point
         for point in observation.landmarks
@@ -45,13 +48,13 @@ def draw_skeleton(
             cv2.line(
                 annotated, pixel(start), pixel(end),
                 cfg.SKELETON_COLOR,
-                cfg.SKELETON_THICKNESS,
+                line_thickness,
                 cv2.LINE_AA,
             )
 
     for index in points:
         cv2.circle(
-            annotated, pixel(index), cfg.LANDMARK_RADIUS,
+            annotated, pixel(index), landmark_radius,
             cfg.LANDMARK_COLOR, -1, cv2.LINE_AA,
         )
 

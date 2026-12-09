@@ -2,60 +2,60 @@
   "split": "test1",
   "warning": "Evaluation is against pseudo-labels and does not represent verified clinical or ground-truth posture accuracy.",
   "samples": 450,
-  "accuracy": 0.5711111111111111,
-  "balanced_accuracy": 0.5711111111111111,
-  "precision_macro": 0.5640889090675894,
-  "recall_macro": 0.5711111111111111,
-  "f1_macro": 0.5496075183058259,
-  "f1_weighted": 0.5496075183058259,
+  "accuracy": 0.3688888888888889,
+  "balanced_accuracy": 0.3688888888888889,
+  "precision_macro": 0.3200744752877454,
+  "recall_macro": 0.3688888888888889,
+  "f1_macro": 0.23733008564469238,
+  "f1_weighted": 0.23733008564469238,
   "classification_report": {
     "0": {
-      "precision": 0.5947136563876652,
-      "recall": 0.9,
-      "f1-score": 0.7161803713527851,
+      "precision": 0.35308056872037913,
+      "recall": 0.9933333333333333,
+      "f1-score": 0.5209790209790209,
       "support": 150.0
     },
     "1": {
-      "precision": 0.5289256198347108,
-      "recall": 0.4266666666666667,
-      "f1-score": 0.47232472324723246,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1-score": 0.0,
       "support": 150.0
     },
     "2": {
-      "precision": 0.5686274509803921,
-      "recall": 0.38666666666666666,
-      "f1-score": 0.4603174603174603,
+      "precision": 0.6071428571428571,
+      "recall": 0.11333333333333333,
+      "f1-score": 0.19101123595505617,
       "support": 150.0
     },
-    "accuracy": 0.5711111111111111,
+    "accuracy": 0.3688888888888889,
     "macro avg": {
-      "precision": 0.5640889090675894,
-      "recall": 0.5711111111111111,
-      "f1-score": 0.5496075183058259,
+      "precision": 0.3200744752877454,
+      "recall": 0.3688888888888889,
+      "f1-score": 0.23733008564469238,
       "support": 450.0
     },
     "weighted avg": {
-      "precision": 0.5640889090675894,
-      "recall": 0.5711111111111111,
-      "f1-score": 0.5496075183058259,
+      "precision": 0.3200744752877454,
+      "recall": 0.3688888888888889,
+      "f1-score": 0.23733008564469238,
       "support": 450.0
     }
   },
   "confusion_matrix": [
     [
-      135,
-      8,
-      7
+      149,
+      0,
+      1
     ],
     [
-      49,
-      64,
-      37
+      140,
+      0,
+      10
     ],
     [
-      43,
-      49,
-      58
+      133,
+      0,
+      17
     ]
   ],
   "classes": {

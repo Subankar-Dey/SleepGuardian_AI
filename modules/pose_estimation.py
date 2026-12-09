@@ -47,6 +47,7 @@ class Landmark:
 class PoseObservation:
     landmarks: list[Landmark]
     people_detected: int
+    selected_pose_index: int | None = None
 
 
 def usable(landmark: Landmark) -> bool:
@@ -97,28 +98,34 @@ class PoseEstimator:
             result = self._detector.detect(image)
 
         count = len(result.pose_landmarks)
-        if count != 1:
-            # Do not arbitrarily select one person from multiple detections.
-            return PoseObservation(landmarks=[], people_detected=count)
+        if count == 0:
+            return PoseObservation(landmarks=[], people_detected=0)
 
-        landmarks = []
-        for index, point in enumerate(result.pose_landmarks[0]):
-            landmarks.append(
+        # A sleeping person under bedding can produce a second weak pose
+        # candidate. Previously that caused every candidate to be discarded,
+        # leaving the output image unchanged. Select the candidate with the
+        # strongest usable landmark evidence and retain the detection count so
+        # the UI can disclose ambiguity to the reviewer.
+        candidates: list[tuple[tuple[int, float], int, list[Landmark]]] = []
+        for pose_index, pose in enumerate(result.pose_landmarks):
+            landmarks = [
                 Landmark(
                     index=index,
                     name=LANDMARK_NAMES[index],
                     x=float(point.x),
                     y=float(point.y),
                     z=float(point.z),
-                    visibility=(
-                        float(point.visibility)
-                        if point.visibility is not None else None
-                    ),
-                    presence=(
-                        float(point.presence)
-                        if point.presence is not None else None
-                    ),
+                    visibility=(float(point.visibility) if point.visibility is not None else None),
+                    presence=(float(point.presence) if point.presence is not None else None),
                 )
-            )
+                for index, point in enumerate(pose)
+            ]
+            accepted = [point for point in landmarks if usable(point)]
+            quality_values = [
+                min(point.visibility or 0.0, point.presence or 0.0)
+                for point in accepted
+            ]
+            candidates.append(((len(accepted), sum(quality_values)), pose_index, landmarks))
 
-        return PoseObservation(landmarks, count)
+        _, selected_index, selected_landmarks = max(candidates, key=lambda item: item[0])
+        return PoseObservation(selected_landmarks, count, selected_index)

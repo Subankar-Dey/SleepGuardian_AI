@@ -9,6 +9,8 @@ import torch
 from PIL import Image
 from torchvision import models, transforms
 
+from utils import config as cfg
+
 
 @dataclass
 class PosturePrediction:
@@ -26,6 +28,20 @@ class TrainedPostureModel:
             "models/posture_preprocessing.json"
         ),
     ):
+        model_path = Path(model_path)
+        classes_path = Path(classes_path)
+        preprocessing_path = Path(preprocessing_path)
+
+        for path, label in (
+            (model_path, "posture model"),
+            (classes_path, "posture class mapping"),
+            (preprocessing_path, "posture preprocessing configuration"),
+        ):
+            if not path.is_file():
+                raise FileNotFoundError(
+                    f"{label.capitalize()} not found: {path}"
+                )
+
         self.device = torch.device(
             "cuda" if torch.cuda.is_available() else "cpu"
         )
@@ -41,21 +57,49 @@ class TrainedPostureModel:
             for index in range(len(class_data))
         ]
 
-        with Path(preprocessing_path).open(
+        if tuple(self.classes) != tuple(cfg.POSTURE_CLASSES):
+            raise ValueError(
+                "Posture class mapping must remain exactly: "
+                + ", ".join(cfg.POSTURE_CLASSES)
+            )
+
+        with preprocessing_path.open(
             "r",
             encoding="utf-8",
         ) as stream:
             preprocessing = json.load(stream)
 
+        try:
+            image_size = tuple(int(value) for value in preprocessing["size"])
+            mean = tuple(float(value) for value in preprocessing["mean"])
+            std = tuple(float(value) for value in preprocessing["std"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(
+                "Posture preprocessing must define numeric size, mean, and std values."
+            ) from error
+
+        if (
+            len(image_size) != 2
+            or any(value <= 0 for value in image_size)
+            or len(mean) != 3
+            or len(std) != 3
+            or not np.isfinite(mean).all()
+            or not np.isfinite(std).all()
+            or any(value <= 0 for value in std)
+        ):
+            raise ValueError(
+                "Posture preprocessing has incompatible image size or normalization values."
+            )
+
         self.transform = transforms.Compose(
             [
                 transforms.Resize(
-                    tuple(preprocessing["size"])
+                    image_size
                 ),
                 transforms.ToTensor(),
                 transforms.Normalize(
-                    mean=preprocessing["mean"],
-                    std=preprocessing["std"],
+                    mean=mean,
+                    std=std,
                 ),
             ]
         )

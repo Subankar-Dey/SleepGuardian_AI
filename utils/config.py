@@ -35,6 +35,14 @@ OUTPUT_DIR = configured_path(
 
 POSE_MODEL_PATH = MODEL_DIR / "pose_landmarker_lite.task"
 
+# The active checkpoint is deliberately separate from the preserved manual
+# candidate and original backup directories.  Keeping these paths in config
+# makes the application portable when MODEL_DIR is supplied through the
+# environment, without changing which checkpoint is loaded by default.
+POSTURE_MODEL_PATH = MODEL_DIR / "posture_model.pth"
+POSTURE_CLASSES_PATH = MODEL_DIR / "posture_classes.json"
+POSTURE_PREPROCESSING_PATH = MODEL_DIR / "posture_preprocessing.json"
+
 
 DISCLAIMER = (
     "This system is an assistive research prototype "
