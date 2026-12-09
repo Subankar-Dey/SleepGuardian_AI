@@ -94,7 +94,10 @@ def generate_summary(result_facts: dict) -> str:
                     "recommend treatment, or invent missing measurements. Describe event scores as "
                     "video-derived candidates that need human review. For still images, state that "
                     "movement, respiratory-motion, duration, and transition results cannot be determined. "
-                    "Mention missing data and state that this is not a medical assessment."
+                    "Under Final Summary, include one concise research takeaway grounded only in the supplied facts. "
+                    "For video, summarize the observed posture counts, transitions, and review-candidate counts when present. "
+                    "For a still image, describe only the frame estimate and state that night-level sleep quality cannot be determined. "
+                    "Never label sleep or a night good or bad. Mention missing data and state that this is not a medical assessment."
                 ),
             },
             {"role": "user", "content": json.dumps(result_facts, allow_nan=False)},
