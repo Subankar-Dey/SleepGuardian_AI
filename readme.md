@@ -148,6 +148,10 @@ requirements.txt        Python dependencies
 
 Training and evaluation utilities are research workflows. Their results should be interpreted with attention to subject-level data leakage, label quality, and the difference between training-set fit and independent validation.
 
+## Project evaluation and viva
+
+For the problem definition, literature survey, solution justification, architecture diagram, dataset descriptions, current evaluation results, limitations, and viva preparation, see [project_evaluation.md](project_evaluation.md). The report distinguishes project-computed pseudo-label agreement from independent or clinical validation; no sleep-quality rating or diagnosis is produced.
+
 ## Train and evaluate the posture model
 
 Run these commands from the repository root, with the virtual environment activated. The current checkout contains the expected SLP folders under `dataset/SLP` and IEEE VIP splits under `dataset/IEEE VIP`.
