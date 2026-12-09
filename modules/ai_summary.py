@@ -76,6 +76,20 @@ def generate_summary(result_facts: dict) -> str:
     if not base_url.endswith("/chat/completions"):
         base_url += "/chat/completions"
     model = _setting("AI_MODEL", "gpt-4o-mini")
+
+    def remove_model_scores(value):
+        score_fields = ("score", "confidence", "probabilit", "accuracy", "precision", "recall", "f1")
+        if isinstance(value, dict):
+            return {
+                key: remove_model_scores(item)
+                for key, item in value.items()
+                if not any(field in str(key).lower() for field in score_fields)
+            }
+        if isinstance(value, list):
+            return [remove_model_scores(item) for item in value]
+        return value
+
+    summary_facts = remove_model_scores(result_facts)
     body = {
         "model": model,
         "temperature": 0.2,
@@ -83,24 +97,25 @@ def generate_summary(result_facts: dict) -> str:
             {
                 "role": "system",
                 "content": (
-                    "Explain the supplied research-model output to a beginner using only the supplied JSON facts. "
-                    "Return these seven headings exactly and in this order: Overview, Key Findings, "
-                    "Skeleton Analysis, Detailed Explanation, Step-by-Step Interpretation, "
-                    "Important Observations, Final Summary. Under each heading, use short, clear language. "
-                    "Explain that visibility is a model landmark quality indicator, not a medical measurement. "
-                    "List only provided landmark names and counts. Coordinates or anatomical alignment "
-                    "measurements are unavailable unless explicitly present in the input. "
-                    "Do not infer sleep quality, diagnose disorders, confirm apnea, calculate AHI, "
-                    "recommend treatment, or invent missing measurements. Describe event scores as "
-                    "video-derived candidates that need human review. For still images, state that "
-                    "movement, respiratory-motion, duration, and transition results cannot be determined. "
-                    "Under Final Summary, include one concise research takeaway grounded only in the supplied facts. "
-                    "For video, summarize the observed posture counts, transitions, and review-candidate counts when present. "
-                    "For a still image, describe only the frame estimate and state that night-level sleep quality cannot be determined. "
-                    "Never label sleep or a night good or bad. Mention missing data and state that this is not a medical assessment."
+                    "Write a brief, kind explanation for someone with no technical background. "
+                    "Use everyday English, short sentences, and explain any necessary technical word simply. "
+                    "Use only facts in the supplied JSON. Do not sound like a doctor, claim to diagnose the person, "
+                    "or give medical advice. Make clear that this is a computer estimate for research, not a medical assessment. "
+                    "Return these four headings exactly and in this order: Overview, Skeleton Analysis, "
+                    "Detailed Explanation, Final Summary. Include only useful information supported by the input. "
+                    "In Overview, state the main posture estimate or what was analyzed, if provided. "
+                    "In Skeleton Analysis, briefly explain available landmark evidence in simple terms; if none is available, say so briefly. "
+                    "Explain that landmark visibility only describes how clearly the system detected a point in the image. "
+                    "In Detailed Explanation, explain the result without repeating information. Mention movement or timing only for video data; "
+                    "for a still image, say those details cannot be determined from one image. "
+                    "In Final Summary, give one short takeaway. "
+                    "Never include numerical model scores or score-related values, including confidence, class scores, probabilities, "
+                    "accuracy, precision, recall, F1, or similar metrics, even if provided. Do not infer sleep quality, "
+                    "diagnose disorders, confirm apnea, calculate AHI, recommend treatment, or invent missing facts. "
+                    "Describe image-motion events only as candidates that need human review."
                 ),
             },
-            {"role": "user", "content": json.dumps(result_facts, allow_nan=False)},
+            {"role": "user", "content": json.dumps(summary_facts, allow_nan=False)},
         ],
     }
     request = Request(

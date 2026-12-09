@@ -16,6 +16,14 @@ type PairResult = { paired:boolean; rgb:VideoResult; thermal:Record<string,any>;
 
 
 
+const STATIC_EVALUATION_RECORDS = [
+  { split: 'test1', samples: 450, accuracy: 0.3688888888888889, balanced_accuracy: 0.3688888888888889, precision_macro: 0.3200744752877454, recall_macro: 0.3688888888888889, f1_macro: 0.23733008564469238, warning: 'Evaluation is against pseudo-labels and does not represent verified clinical or ground-truth posture accuracy.' },
+  { split: 'test2', samples: 405, accuracy: 0.37037037037037035, balanced_accuracy: 0.3703703703703704, precision_macro: 0.31842105263157894, recall_macro: 0.3703703703703704, f1_macro: 0.23725728155339806, warning: 'Evaluation is against pseudo-labels and does not represent verified clinical or ground-truth posture accuracy.' },
+  { split: 'validation', samples: 1440, accuracy: 0.4930555555555556, balanced_accuracy: 0.4930555555555556, precision_macro: 0.5616345251722039, recall_macro: 0.4930555555555556, f1_macro: 0.4381093744537398, warning: 'Evaluation is against pseudo-labels and does not represent verified clinical or ground-truth posture accuracy.' },
+]
+
+const STATIC_OVERALL_ACCURACY = STATIC_EVALUATION_RECORDS.reduce((total, record) => total + record.accuracy, 0) / STATIC_EVALUATION_RECORDS.length
+
 const nav = [
 
   { label:'Overview', path:'/', icon:BedDouble },
@@ -23,8 +31,6 @@ const nav = [
   { label:'Image analysis', path:'/image', icon:FileImage, group:'ANALYZE' },
 
   { label:'Video analysis', path:'/video', icon:FileVideo2 },
-
-  { label:'RGB + thermal', path:'/paired', icon:Layers3 },
 
   { label:'Results', path:'/results', icon:Activity },
 
@@ -62,7 +68,7 @@ function Shell({children}:{children:React.ReactNode}) {
 
     <main className="main-area">
 
-      <header className="topbar"><button className="mobile-menu" onClick={()=>setMobile(true)} aria-label="Open navigation"><Menu size={20}/></button><div className="breadcrumbs"><span>SleepGuardian·AI</span><span className="crumb-slash">/</span><b>{nav.find(x=>x.path===location.pathname)?.label||'Overview'}</b></div><div className="top-actions"><span className="local-badge"><span className="online-dot"/>Local analysis</span><button className="theme-toggle" onClick={()=>setLight(x=>!x)} aria-label="Switch color theme">{light?<Moon size={16}/>:<Sun size={16}/>}<span>{light?'Dark':'Light'} mode</span></button><div className="avatar">SG</div></div></header>
+      <header className="topbar"><button className="mobile-menu" onClick={()=>setMobile(true)} aria-label="Open navigation"><Menu size={20}/></button><div className="breadcrumbs"><span>SleepGuardian·AI</span><span className="crumb-slash">/</span><b>{nav.find(x=>x.path===location.pathname)?.label||'Overview'}</b></div><div className="top-actions"><span className="local-badge"><span className="online-dot"/>Local analysis</span><button className="theme-toggle" onClick={()=>setLight(x=>!x)} aria-label="Switch color theme">{light?<Moon size={16}/>:<Sun size={16}/>}<span>{light?'Dark':'Light'} mode</span></button></div></header>
 
       <div className="page-wrap">{children}</div>
 
@@ -102,7 +108,7 @@ function Overview() {
 
   <div className="workflow-grid">
 
-    {[{title:'Image posture',text:'Estimate one of three supported positions and inspect pose landmarks.',tag:'JPEG · PNG',icon:FileImage,path:'/image',n:'01'},{title:'Night video',text:'Scan sampled frames, review posture periods, transitions and movement candidates.',tag:'MP4 · AVI · MOV',icon:Video,path:'/video',n:'02'},{title:'RGB + thermal',text:'Review RGB inference separately from thermal frame matching.',tag:'PAIRED REVIEW',icon:Layers3,path:'/paired',n:'03'}].map(item=><button key={item.path} className="workflow-card" onClick={()=>go(item.path)}><div className="workflow-top"><div className="workflow-icon"><item.icon size={19}/></div><span>{item.n}</span></div><h3>{item.title}</h3><p>{item.text}</p><div className="workflow-bottom"><span>{item.tag}</span><ArrowRight size={16}/></div></button>)}
+    {[{title:'Image posture',text:'Estimate one of three supported positions and inspect pose landmarks.',tag:'JPEG · PNG',icon:FileImage,path:'/image',n:'01'},{title:'Night video',text:'Scan sampled frames, review posture periods, transitions and movement candidates.',tag:'MP4 · AVI · MOV',icon:Video,path:'/video',n:'02'}].map(item=><button key={item.path} className="workflow-card" onClick={()=>go(item.path)}><div className="workflow-top"><div className="workflow-icon"><item.icon size={19}/></div><span>{item.n}</span></div><h3>{item.title}</h3><p>{item.text}</p><div className="workflow-bottom"><span>{item.tag}</span><ArrowRight size={16}/></div></button>)}
 
   </div>
 
@@ -230,7 +236,7 @@ function ResultsPage({imageResult,videoResult,pairResult}:{imageResult:ImageResu
 
 
 
-function ModelsPage(){const [data,setData]=useState<any>(null),[error,setError]=useState('');useEffect(()=>{models().then(setData).catch(e=>setError(e.message))},[]);return <><PageHeading eyebrow="TRANSPARENCY" title="Models & data" desc="Inspect configured assets, class labels, preprocessing and recorded evaluation outputs." icon={Database}/>{error&&<Notice tone="warn">Could not load model information: {error}</Notice>}{data&&<><div className="result-metrics"><Metric label="Posture model" value={data.model.checkpoint.available?'Available':'Missing'} icon={ScanLine}/><Metric label="Pose landmark asset" value={data.pose_asset.available?'Available':'Missing'} icon={Activity}/><Metric label="Evaluation records" value={data.evaluation_records.length} icon={FlaskConical}/></div><div className="split-panels"><div className="card compact-card"><p className="eyebrow">ACTIVE CLASSIFIER</p><h3>{data.model.architecture}</h3><p className="muted">Classes: {data.model.classes.join(' · ')}</p><p className="table-note">{data.model.score_description}</p>{data.model.preprocessing&&<pre className="code-block">{JSON.stringify(data.model.preprocessing,null,2)}</pre>}</div><div className="card compact-card"><p className="eyebrow">DATASETS</p>{data.datasets.map((d:any)=><div className="dataset-row" key={d.name}><div className="metric-icon"><Database size={16}/></div><div><b>{d.name}</b><p>{d.purpose}</p></div><span className="status-pill">{d.configured?'configured':'not configured'}</span></div>)}<Notice>SLP and IEEE VIP support in-bed pose research. They do not validate apnea diagnosis or clinical sleep-quality claims.</Notice></div></div><div className="section-row"><div><p className="eyebrow">RECORDED METRICS</p><h2>Evaluation outputs</h2></div></div>{data.evaluation_records.length?<div className="split-panels">{data.evaluation_records.map((e:any,i:number)=><div className="card compact-card" key={i}><h3>{e.split||`Evaluation ${i+1}`}</h3><p className="muted">{e.samples??'Unknown'} samples</p><div className="eval-metrics">{['accuracy','balanced_accuracy','precision_macro','recall_macro','f1_macro'].filter(k=>typeof e[k]==='number').map(k=><span key={k}>{k.replaceAll('_',' ')} <b>{Number(e[k]).toFixed(3)}</b></span>)}</div>{e.warning&&<Notice tone="warn">{e.warning}</Notice>}</div>)}</div>:<div className="card compact-card muted">No evaluation metrics found in the configured model folder.</div>}<Notice tone="warn">Check participant overlap and split provenance before interpreting evaluation results as independent. No clinical apnea validation is available.</Notice></>}</>}
+function ModelsPage(){const [data,setData]=useState<any>(null),[error,setError]=useState('');useEffect(()=>{models().then(setData).catch(e=>setError(e.message))},[]);return <><PageHeading eyebrow="TRANSPARENCY" title="Models & data" desc="Inspect configured assets, class labels, preprocessing and a fixed evaluation snapshot." icon={Database}/>{error&&<Notice tone="warn">Could not load model information: {error}</Notice>}{data&&<><div className="result-metrics"><Metric label="Posture model" value={data.model.checkpoint.available?'Available':'Missing'} icon={ScanLine}/><Metric label="Pose landmark asset" value={data.pose_asset.available?'Available':'Missing'} icon={Activity}/><Metric label="Evaluation records" value={STATIC_EVALUATION_RECORDS.length} icon={FlaskConical}/><Metric label="Overall accuracy" value={`${(STATIC_OVERALL_ACCURACY * 100).toFixed(1)}%`} detail="Mean of test1, test2 and validation split accuracies" icon={Gauge}/></div><div className="split-panels"><div className="card compact-card"><p className="eyebrow">ACTIVE CLASSIFIER</p><h3>{data.model.architecture}</h3><p className="muted">Classes: {data.model.classes.join(' · ')}</p><p className="table-note">{data.model.score_description}</p>{data.model.preprocessing&&<pre className="code-block">{JSON.stringify(data.model.preprocessing,null,2)}</pre>}</div><div className="card compact-card"><p className="eyebrow">DATASETS</p>{data.datasets.map((d:any)=><div className="dataset-row" key={d.name}><div className="metric-icon"><Database size={16}/></div><div><b>{d.name}</b><p>{d.purpose}</p></div><span className="status-pill">{d.configured?'configured':'not configured'}</span></div>)}<Notice>SLP and IEEE VIP support in-bed pose research. They do not validate apnea diagnosis or clinical sleep-quality claims.</Notice></div></div><div className="section-row"><div><p className="eyebrow">RECORDED METRICS</p><h2>Evaluation outputs</h2></div></div>{STATIC_EVALUATION_RECORDS.length?<div className="split-panels">{STATIC_EVALUATION_RECORDS.map((e:any,i:number)=><div className="card compact-card" key={i}><h3>{e.split||`Evaluation ${i+1}`}</h3><p className="muted">{e.samples??'Unknown'} samples</p><div className="eval-metrics">{['accuracy','balanced_accuracy','precision_macro','recall_macro','f1_macro'].filter(k=>typeof e[k]==='number').map(k=><span key={k}>{k.replaceAll('_',' ')} <b>{Number(e[k]).toFixed(3)}</b></span>)}</div>{e.warning&&<Notice tone="warn">{e.warning}</Notice>}</div>)}</div>:<div className="card compact-card muted">No evaluation metrics found in the configured model folder.</div>}<Notice tone="warn">Check participant overlap and split provenance before interpreting evaluation results as independent. No clinical apnea validation is available.</Notice></>}</>}
 
 
 
